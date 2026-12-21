@@ -1,12 +1,18 @@
 import type {
   AlbumCluster,
+  BatchTagInspectResult,
+  BatchTagUpdateResult,
+  BootstrapResponse,
   DayBucket,
   MapCluster,
   PersonCluster,
   PhotoInfo,
   PhotoItem,
+  PhotoPersonRef,
+  PhotoTag,
   PlaceCluster,
   SessionState,
+  SystemTagItem,
   TagCluster,
   TimelineFilter,
 } from "../types";
@@ -41,10 +47,21 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-/* ---------------- Auth ---------------- */
+/* ---------------- Auth & Bootstrap ---------------- */
 
 export function fetchSession(): Promise<SessionState> {
   return fetchJson<SessionState>("/api/auth/session");
+}
+
+export function fetchBootstrap(
+  filter?: TimelineFilter,
+  includeDays = true,
+  signal?: AbortSignal,
+): Promise<BootstrapResponse> {
+  const qs = buildFilterParams(filter);
+  if (!includeDays) qs.set("days", "0");
+  const query = qs.toString();
+  return fetchJson<BootstrapResponse>(`/api/bootstrap${query ? `?${query}` : ""}`, { signal });
 }
 
 export function login(username: string, password: string): Promise<SessionState> {
@@ -59,9 +76,9 @@ export function logout(): Promise<{ ok: boolean }> {
   return fetchJson<{ ok: boolean }>("/api/auth/logout", { method: "POST" });
 }
 
-/* ---------------- Media URLs (Read-Only Proxy) ---------------- */
+/* ---------------- Media URLs ---------------- */
 
-export function thumbUrl(fileid: number, etag?: string | null, size = 480, crop = false): string {
+export function thumbUrl(fileid: number, etag?: string | null, size = 256, crop = false): string {
   const qs = new URLSearchParams({
     x: String(size),
     y: String(size),
@@ -90,13 +107,17 @@ export function clusterPreviewUrl(
   backend: "albums" | "places" | "recognize" | "tags",
   name: string,
   etag?: string | null,
+  cover?: number | null,
+  cacheBust?: number,
 ): string {
   const qs = new URLSearchParams({ name });
+  if (cover) qs.set("cover", String(cover));
   if (etag) qs.set("c", etag);
+  if (cacheBust) qs.set("v", String(cacheBust));
   return `/api/nc/apps/memories/api/clusters/${backend}/preview?${qs.toString()}`;
 }
 
-/* ---------------- Memories Read-Only Queries ---------------- */
+/* ---------------- Memories Queries ---------------- */
 
 function buildFilterParams(filter?: TimelineFilter): URLSearchParams {
   const qs = new URLSearchParams();
@@ -135,11 +156,44 @@ export function fetchPhotosForDays(
   );
 }
 
-export function fetchPhotoInfo(fileid: number, signal?: AbortSignal): Promise<PhotoInfo> {
-  return fetchJson<PhotoInfo>(
-    `/api/nc/apps/memories/api/image/info/${fileid}?tags=1&clusters=places,albums,recognize`,
+interface RawPhotoInfoResponse extends Omit<PhotoInfo, "tags" | "recognize" | "albums"> {
+  tags?: Record<string, string> | PhotoTag[] | null;
+  clusters?: {
+    albums?: Array<{ album_id: number; name: string; cluster_id: string }>;
+    recognize?: Array<{ id: number; user_id: string; name: string }>;
+  };
+  albums?: Array<{ album_id: number; name: string; cluster_id: string }>;
+  recognize?: PhotoPersonRef[];
+}
+
+function normalizePhotoTags(raw: RawPhotoInfoResponse["tags"]): PhotoTag[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((t) => t && typeof t.id === "number" && typeof t.name === "string")
+      .map((t) => ({ id: t.id, name: t.name }));
+  }
+  if (typeof raw === "object") {
+    return Object.entries(raw)
+      .map(([idStr, name]) => ({ id: Number(idStr), name: String(name) }))
+      .filter((t) => Number.isInteger(t.id) && t.id > 0 && t.name.length > 0)
+      .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+  }
+  return [];
+}
+
+export async function fetchPhotoInfo(fileid: number, signal?: AbortSignal): Promise<PhotoInfo> {
+  // Note: Memories PlacesBackend does not implement fileid filter; address & address_short are returned directly.
+  const raw = await fetchJson<RawPhotoInfoResponse>(
+    `/api/nc/apps/memories/api/image/info/${fileid}?tags=1&clusters=albums,recognize`,
     { signal },
   );
+  return {
+    ...raw,
+    tags: normalizePhotoTags(raw.tags),
+    albums: raw.clusters?.albums ?? raw.albums ?? [],
+    recognize: raw.clusters?.recognize ?? raw.recognize ?? [],
+  };
 }
 
 export function fetchAlbums(signal?: AbortSignal): Promise<AlbumCluster[]> {
@@ -176,5 +230,98 @@ export function fetchMapClusters(
   });
   return fetchJson<MapCluster[]>(`/api/nc/apps/memories/api/map/clusters?${qs.toString()}`, {
     signal,
+  });
+}
+
+/* ---------------- Tag, Cover & Photo Management APIs ---------------- */
+
+export function fetchAllSystemTags(signal?: AbortSignal): Promise<SystemTagItem[]> {
+  return fetchJson<SystemTagItem[]>("/api/manage/tags/all", { signal });
+}
+
+export function createSystemTag(
+  name: string,
+): Promise<{ id: number; name: string; existed: boolean }> {
+  return fetchJson<{ id: number; name: string; existed: boolean }>("/api/manage/tags", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+}
+
+export function renameSystemTag(
+  id: number,
+  name: string,
+): Promise<{ ok: boolean; id: number; name: string }> {
+  return fetchJson<{ ok: boolean; id: number; name: string }>(`/api/manage/tags/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+}
+
+export function deleteSystemTag(id: number): Promise<{ ok: boolean; id: number }> {
+  return fetchJson<{ ok: boolean; id: number }>(`/api/manage/tags/${id}`, {
+    method: "DELETE",
+  });
+}
+
+export function updatePhotoTags(
+  fileid: number,
+  payload: { add?: number[]; remove?: number[] },
+): Promise<{ ok: boolean; fileid: number }> {
+  return fetchJson<{ ok: boolean; fileid: number }>(`/api/manage/photos/${fileid}/tags`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function batchUpdatePhotoTags(
+  fileids: number[],
+  payload: { add?: number[]; remove?: number[] },
+): Promise<BatchTagUpdateResult> {
+  return fetchJson<BatchTagUpdateResult>("/api/manage/photos/tags/batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fileids, ...payload }),
+  });
+}
+
+export function inspectBatchPhotoTags(
+  fileids: number[],
+  signal?: AbortSignal,
+): Promise<BatchTagInspectResult> {
+  return fetchJson<BatchTagInspectResult>("/api/manage/photos/tags/inspect", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fileids }),
+    signal,
+  });
+}
+
+export function setClusterCover(
+  backend: "recognize" | "tags",
+  name: string,
+  fileid: number,
+): Promise<{ ok: boolean; backend: "recognize" | "tags"; name: string; fileid: number }> {
+  return fetchJson("/api/manage/covers/set", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ backend, name, fileid }),
+  });
+}
+
+export function deletePhoto(fileid: number): Promise<{ ok: boolean; fileid: number }> {
+  return fetchJson<{ ok: boolean; fileid: number }>(`/api/manage/photos/${fileid}`, {
+    method: "DELETE",
+  });
+}
+
+export function batchDeletePhotos(fileids: number[]): Promise<BatchTagUpdateResult> {
+  return fetchJson<BatchTagUpdateResult>("/api/manage/photos/delete/batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fileids }),
   });
 }

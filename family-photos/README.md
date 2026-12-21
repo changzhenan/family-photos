@@ -1,13 +1,14 @@
-# 家庭相册 · Apple 风格只读预览
+# 家庭相册 · Apple 风格 Web 客户端
 
-独立于 Nextcloud 的只读家庭相册预览 Web 应用，采用 **Apple Photos（iOS 18 / macOS Sequoia）浅色为主、支持 OLED 深色切换** 的视觉体系，并接入 **高德高清地图 + WGS-84 ↔ GCJ-02 精确坐标纠偏**。
+独立于 Nextcloud 前端的家庭相册 Web 应用，采用 **Apple Photos（iOS 18 / macOS Sequoia）浅色为主、支持 OLED 深色切换** 的视觉体系，并接入 **高德高清地图 + WGS-84 ↔ GCJ-02 精确坐标纠偏**，支持单张/批量标签整理、长按快捷菜单、人物与标签封面自定义及照片安全移入回收站。
 
 完整项目说明、环境变量、部署与自托管教程见仓库根目录 [README.md](../README.md) 和 [docs/SELF_HOSTING.md](../docs/SELF_HOSTING.md)。
 
 ## 设计原则
 
 - **零侵入、完全独立**：不修改 Nextcloud / Memories / MariaDB / Caddy 的任何文件与配置。
-- **严格只读预览**：内置代理层仅放行 `GET/HEAD` 且限定 Memories 只读接口白名单，上传、删除、命名、整理等管理操作请直接使用原 Nextcloud。
+- **受控白名单代理 + 轻量整理**：浏览代理 `/api/nc/*` 仅放行 `GET/HEAD` 白名单；写操作收敛在鉴权后的 `/api/manage/*`（照片标签增删与批量修改、标签重命名/删除、人物/标签封面设置、照片安全移入 Nextcloud 回收站），遵循 Nextcloud 原生权限。
+- **首屏与缩略图优化**：服务端合并 `/api/bootstrap` 启动接口、透明 `multipreview` 缩略图批合并与内存 LRU 缓存、Brotli/Gzip 压缩，前端路由按需分包。
 - **高性能海量图库**：按日分桶 + 可视区域懒加载 + 年份快跳，流畅浏览数万张照片与视频。
 - **高德高清地图 + 纠偏**：采用高德 `@2x` 高清中文路网与卫星图，内置 `WGS-84 ↔ GCJ-02` 双向高精度转换，消除国内照片 300～600 米定位偏移，支持照片缩略图聚合气泡与侧边抽屉浏览。
 

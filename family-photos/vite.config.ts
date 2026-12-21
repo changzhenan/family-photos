@@ -32,6 +32,16 @@ function nextcloudReadOnlyProxy(): Plugin {
 
 export default defineConfig({
   plugins: [react(), nextcloudReadOnlyProxy()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          "react-vendor": ["react", "react-dom"],
+          leaflet: ["leaflet"],
+        },
+      },
+    },
+  },
   server: {
     host: "0.0.0.0",
     port: 5180,

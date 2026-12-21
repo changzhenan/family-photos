@@ -11,6 +11,13 @@ export interface SessionState {
 export interface DayBucket {
   dayid: number;
   count: number;
+  /** Preloaded first-screen photos returned directly by Memories /api/days */
+  detail?: PhotoItem[];
+}
+
+export interface BootstrapResponse {
+  session: SessionState;
+  days: DayBucket[] | null;
 }
 
 export interface PhotoItem {
@@ -48,6 +55,17 @@ export interface PhotoExif {
   [key: string]: unknown;
 }
 
+export interface PhotoTag {
+  id: number;
+  name: string;
+}
+
+export interface PhotoPersonRef {
+  id: number;
+  user_id: string;
+  name: string;
+}
+
 export interface PhotoInfo {
   fileid: number;
   dayid: number;
@@ -64,10 +82,43 @@ export interface PhotoInfo {
   address?: string;
   address_short?: string;
   exif?: PhotoExif;
-  tags?: Array<{ id: number; name: string }>;
+  tags?: PhotoTag[];
   places?: Array<{ osm_id: number; name: string }>;
   albums?: Array<{ album_id: number; name: string; cluster_id: string }>;
-  recognize?: Array<{ id: number; user_id: string; name: string }>;
+  recognize?: PhotoPersonRef[];
+}
+
+export interface SystemTagItem {
+  id: number;
+  name: string;
+  userVisible?: boolean;
+  userAssignable?: boolean;
+  count?: number;
+}
+
+export interface BatchTagInspectItem {
+  id: number;
+  name: string;
+  count: number;
+}
+
+export interface BatchTagInspectResult {
+  tags: BatchTagInspectItem[];
+  inspectedCount: number;
+}
+
+export interface BatchTagUpdateResult {
+  ok: boolean;
+  succeeded: number[];
+  failed: Array<{ fileid: number; error: string }>;
+}
+
+export interface CoverTarget {
+  backend: "recognize" | "tags";
+  /** Cluster key for set-cover API (e.g. "admin/1" for recognize, tag.name for tags) */
+  name: string;
+  /** Human-readable display label (e.g. person name or tag name) */
+  label: string;
 }
 
 export interface AlbumCluster {

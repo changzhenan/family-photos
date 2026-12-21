@@ -1,29 +1,77 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Check,
+  CheckSquare,
   Film,
   Grid2x2,
   Grid3x3,
   Heart,
   Image as ImageIcon,
   LayoutGrid,
+  Loader2,
   Play,
+  Tag,
+  Trash2,
+  X,
 } from "lucide-react";
-import { fetchDays, fetchPhotosForDays, thumbUrl } from "../lib/api";
-import { dayIdToYmd, formatCount, formatDayHeading, formatDuration } from "../lib/format";
+import {
+  batchDeletePhotos,
+  batchUpdatePhotoTags,
+  deletePhoto,
+  fetchDays,
+  fetchPhotosForDays,
+  fetchTags,
+  setClusterCover,
+  thumbUrl,
+} from "../lib/api";
+import {
+  getCachedDays,
+  invalidateDaysCache,
+  invalidateTagsCache,
+  notifyCoverChanged,
+  setCachedDays,
+} from "../lib/cache";
+import {
+  dayIdToYmd,
+  formatCount,
+  formatDayHeading,
+  formatDuration,
+  formatFullDateTime,
+} from "../lib/format";
 import { loadDensity, saveDensity } from "../lib/navigation";
-import type { DayBucket, GridDensity, MediaFilter, PhotoItem, TimelineFilter } from "../types";
+import { useLongPress } from "../lib/useLongPress";
+import type {
+  CoverTarget,
+  DayBucket,
+  GridDensity,
+  MediaFilter,
+  PhotoItem,
+  TimelineFilter,
+} from "../types";
+import { ContextActionMenu, type ContextMenuItem } from "./ContextActionMenu";
 import { IosNavBar } from "./IosNavBar";
+import { clearSmartCoverCache } from "./SmartCover";
 import { TimelineScrubber, type MonthTick, type YearMarker } from "./TimelineScrubber";
+
+const BatchTagSheet = lazy(() =>
+  import("./BatchTagSheet").then((m) => ({ default: m.BatchTagSheet })),
+);
 
 interface TimelineViewProps {
   title: string;
   subtitle?: string;
   filter?: TimelineFilter;
+  /** Optional pre-fetched days from /api/bootstrap to eliminate first-screen waterfall */
+  initialDays?: DayBucket[] | null;
+  /** Optional target for setting manual cover (present in Person & Tag drilldowns) */
+  coverTarget?: CoverTarget | null;
+  /** External removed/deleted fileids (from Lightbox single delete or tag removal) */
+  removedFileIds?: ReadonlySet<number>;
   showMediaFilters?: boolean;
   mediaFilter?: MediaFilter;
   onMediaFilterChange?: (next: MediaFilter) => void;
   onBack?: () => void;
-  onOpenPhoto: (photos: PhotoItem[], index: number) => void;
+  onOpenPhoto: (photos: PhotoItem[], index: number, coverContext?: CoverTarget | null) => void;
   onOpenSettings: () => void;
 }
 
@@ -54,6 +102,16 @@ const DENSITY_LABEL: Record<GridDensity, string> = {
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
+}
+
+function hydratePreloadedPhotos(daysList: DayBucket[]): Record<number, PhotoItem[]> {
+  const initial: Record<number, PhotoItem[]> = {};
+  for (const d of daysList) {
+    if (Array.isArray(d.detail) && d.detail.length > 0) {
+      initial[d.dayid] = d.detail;
+    }
+  }
+  return initial;
 }
 
 function estimateDayMetrics(
@@ -132,13 +190,34 @@ function findDayIndexAtY(layout: DayLayoutItem[], y: number): number {
 const PhotoTile = memo(function PhotoTile({
   photo,
   density,
+  isMobile,
+  eager,
+  highPriority,
+  selectMode,
+  selected,
   onSelect,
+  onLongPressPhoto,
 }: {
   photo: PhotoItem;
   density: GridDensity;
-  onSelect: (photo: PhotoItem) => void;
+  isMobile: boolean;
+  eager: boolean;
+  highPriority: boolean;
+  selectMode: boolean;
+  selected: boolean;
+  onSelect: (photo: PhotoItem, shiftKey: boolean) => void;
+  onLongPressPhoto: (photo: PhotoItem) => void;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
+
+  const handleLongPress = useCallback(() => {
+    onLongPressPhoto(photo);
+  }, [onLongPressPhoto, photo]);
+
+  const lp = useLongPress({
+    disabled: selectMode,
+    onLongPress: handleLongPress,
+  });
 
   const aspect = photo.w > 0 && photo.h > 0 ? photo.w / photo.h : 1;
   const justifiedStyle =
@@ -149,17 +228,31 @@ const PhotoTile = memo(function PhotoTile({
         }
       : undefined;
 
+  // Use 256px for square grids (matches Nextcloud's cached 256px bucket: ~11KB vs 99KB!)
+  const thumbSize = density === "justified" && !isMobile ? 480 : 256;
+
   return (
     <div
-      className="photo-tile"
+      className={`photo-tile ${selectMode ? "photo-tile--selectable" : ""} ${
+        selected ? "is-selected" : ""
+      }`}
       style={justifiedStyle}
       role="button"
       tabIndex={0}
-      onClick={() => onSelect(photo)}
+      aria-pressed={selectMode ? selected : undefined}
+      onTouchStart={lp.onTouchStart}
+      onTouchMove={lp.onTouchMove}
+      onTouchEnd={lp.onTouchEnd}
+      onTouchCancel={lp.onTouchCancel}
+      onContextMenu={lp.onContextMenu}
+      onClick={(e) => {
+        if (lp.consumeLongPressClick()) return;
+        onSelect(photo, e.shiftKey);
+      }}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          onSelect(photo);
+          onSelect(photo, e.shiftKey);
         }
       }}
     >
@@ -176,15 +269,12 @@ const PhotoTile = memo(function PhotoTile({
       ) : (
         <img
           className="photo-tile__img"
-          src={thumbUrl(
-            photo.fileid,
-            photo.etag,
-            density === "compact" ? 280 : 480,
-            density !== "justified",
-          )}
+          src={thumbUrl(photo.fileid, photo.etag, thumbSize, density !== "justified")}
           alt={photo.basename}
-          loading="lazy"
+          loading={eager ? "eager" : "lazy"}
           decoding="async"
+          fetchPriority={highPriority ? "high" : undefined}
+          draggable={false}
           onError={() => setImgFailed(true)}
         />
       )}
@@ -209,6 +299,13 @@ const PhotoTile = memo(function PhotoTile({
           {formatDuration(photo.video_duration)}
         </span>
       ) : null}
+
+      {/* Apple Photos style selection ring / blue checkmark */}
+      {selectMode && (
+        <span className={`photo-tile__check ${selected ? "is-checked" : ""}`} aria-hidden="true">
+          {selected && <Check size={13} strokeWidth={3} />}
+        </span>
+      )}
     </div>
   );
 });
@@ -218,8 +315,14 @@ interface DayGroupProps {
   showYearBanner: boolean;
   photos: PhotoItem[] | undefined;
   density: GridDensity;
+  isMobile: boolean;
+  eager: boolean;
+  selectMode: boolean;
+  selectedIds: ReadonlySet<number>;
+  onToggleDaySelection: (photos: PhotoItem[]) => void;
   onMeasure: (dayid: number, height: number) => void;
-  onSelectPhoto: (photo: PhotoItem) => void;
+  onSelectPhoto: (photo: PhotoItem, shiftKey: boolean) => void;
+  onLongPressPhoto: (photo: PhotoItem) => void;
 }
 
 const DayGroup = memo(function DayGroup({
@@ -227,8 +330,14 @@ const DayGroup = memo(function DayGroup({
   showYearBanner,
   photos,
   density,
+  isMobile,
+  eager,
+  selectMode,
+  selectedIds,
+  onToggleDaySelection,
   onMeasure,
   onSelectPhoto,
+  onLongPressPhoto,
 }: DayGroupProps) {
   const sectionRef = useRef<HTMLElement | null>(null);
   const { bucket, isYearStart, year, yearTotalCount, estimatedGridHeight } = item;
@@ -252,6 +361,10 @@ const DayGroup = memo(function DayGroup({
     return () => ro.disconnect();
   }, [isLoaded, bucket.dayid, density, onMeasure]);
 
+  if (photos !== undefined && photos.length === 0) {
+    return null;
+  }
+
   const gridClass =
     density === "compact"
       ? "photo-grid photo-grid--compact"
@@ -260,6 +373,12 @@ const DayGroup = memo(function DayGroup({
         : "photo-grid photo-grid--comfortable";
 
   const placeholderCount = Math.min(bucket.count, density === "compact" ? 20 : 12);
+
+  const allDaySelected =
+    selectMode &&
+    photos !== undefined &&
+    photos.length > 0 &&
+    photos.every((p) => selectedIds.has(p.fileid));
 
   return (
     <section ref={sectionRef} className="day-section">
@@ -278,7 +397,18 @@ const DayGroup = memo(function DayGroup({
           <h2 className="day-section__title">{heading.title}</h2>
           {heading.subtitle && <span className="day-section__sub">{heading.subtitle}</span>}
         </div>
-        <span className="day-section__count tnum">{bucket.count}</span>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          {selectMode && photos && photos.length > 0 && (
+            <button
+              type="button"
+              className="day-select-all-btn"
+              onClick={() => onToggleDaySelection(photos)}
+            >
+              {allDaySelected ? "取消当日" : "全选当日"}
+            </button>
+          )}
+          <span className="day-section__count tnum">{photos ? photos.length : bucket.count}</span>
+        </div>
       </div>
 
       {photos === undefined ? (
@@ -292,12 +422,18 @@ const DayGroup = memo(function DayGroup({
         </div>
       ) : (
         <div className={gridClass}>
-          {photos.map((photo) => (
+          {photos.map((photo, idx) => (
             <PhotoTile
               key={photo.fileid}
               photo={photo}
               density={density}
+              isMobile={isMobile}
+              eager={eager}
+              highPriority={item.index === 0 && idx < 6}
+              selectMode={selectMode}
+              selected={selectedIds.has(photo.fileid)}
               onSelect={onSelectPhoto}
+              onLongPressPhoto={onLongPressPhoto}
             />
           ))}
         </div>
@@ -310,6 +446,9 @@ export function TimelineView({
   title,
   subtitle,
   filter,
+  initialDays,
+  coverTarget,
+  removedFileIds,
   showMediaFilters = false,
   mediaFilter: controlledMediaFilter,
   onMediaFilterChange,
@@ -339,10 +478,63 @@ export function TimelineView({
     });
   }, []);
 
-  const [days, setDays] = useState<DayBucket[]>([]);
-  const [loadingDays, setLoadingDays] = useState(true);
+  const effectiveFilter = useMemo<TimelineFilter>(() => {
+    const merged: TimelineFilter = { ...(filter ?? {}) };
+    if (showMediaFilters) {
+      if (mediaFilter === "fav") merged.fav = true;
+      if (mediaFilter === "vid") merged.vid = true;
+    }
+    return merged;
+  }, [filter, showMediaFilters, mediaFilter]);
+
+  const filterKey = JSON.stringify(effectiveFilter);
+
+  const initialSeed = useMemo(() => {
+    if (initialDays && initialDays.length > 0) return initialDays;
+    return getCachedDays(filterKey);
+  }, [filterKey, initialDays]);
+
+  const [days, setDays] = useState<DayBucket[]>(() => initialSeed ?? []);
+  const [loadingDays, setLoadingDays] = useState(() => initialSeed === null);
   const [error, setError] = useState<string | null>(null);
-  const [photosByDay, setPhotosByDay] = useState<Record<number, PhotoItem[]>>({});
+  const [photosByDay, setPhotosByDay] = useState<Record<number, PhotoItem[]>>(() =>
+    initialSeed ? hydratePreloadedPhotos(initialSeed) : {},
+  );
+
+  // Selection, Long-Press Context Menu, Tag Editor & Delete Confirmation State
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
+  const lastSelectedIdRef = useRef<number | null>(null);
+
+  const [contextPhoto, setContextPhoto] = useState<PhotoItem | null>(null);
+  const [tagSheetFileIds, setTagSheetFileIds] = useState<number[] | null>(null);
+  const [deleteConfirmIds, setDeleteConfirmIds] = useState<number[] | null>(null);
+  const [quickBusy, setQuickBusy] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
+
+  // Reset selection when switching filter/view
+  useEffect(() => {
+    setSelectMode(false);
+    setSelectedIds(new Set());
+    lastSelectedIdRef.current = null;
+    setContextPhoto(null);
+  }, [filterKey]);
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState(() =>
@@ -379,38 +571,64 @@ export function TimelineView({
   const flushTimerRef = useRef<number | null>(null);
   const requestGenRef = useRef(0);
 
-  const effectiveFilter = useMemo<TimelineFilter>(() => {
-    const merged: TimelineFilter = { ...(filter ?? {}) };
-    if (showMediaFilters) {
-      if (mediaFilter === "fav") merged.fav = true;
-      if (mediaFilter === "vid") merged.vid = true;
-    }
-    return merged;
-  }, [filter, showMediaFilters, mediaFilter]);
-
-  const filterKey = JSON.stringify(effectiveFilter);
+  const usedBootstrapRef = useRef<DayBucket[] | null>(initialDays ?? null);
 
   useEffect(() => {
     const controller = new AbortController();
     requestGenRef.current += 1;
-    setLoadingDays(true);
     setError(null);
-    setPhotosByDay({});
-    photosByDayRef.current = {};
     measuredHeightsRef.current.clear();
     pendingQueueRef.current = [];
     inFlightRef.current.clear();
     setScrollTop(0);
     setThumbRatio(0);
 
+    if (initialDays && initialDays === usedBootstrapRef.current) {
+      usedBootstrapRef.current = null;
+      const preloaded = hydratePreloadedPhotos(initialDays);
+      setDays(initialDays);
+      setPhotosByDay(preloaded);
+      photosByDayRef.current = preloaded;
+      setCachedDays(filterKey, initialDays);
+      setLoadingDays(false);
+      return () => controller.abort();
+    }
+
+    const cached = getCachedDays(filterKey);
+    if (cached && cached.length > 0) {
+      const preloaded = hydratePreloadedPhotos(cached);
+      setDays(cached);
+      setPhotosByDay(preloaded);
+      photosByDayRef.current = preloaded;
+      setLoadingDays(false);
+    } else {
+      setLoadingDays(true);
+      setPhotosByDay({});
+      photosByDayRef.current = {};
+    }
+
     fetchDays(effectiveFilter, controller.signal)
       .then((list) => {
+        setCachedDays(filterKey, list);
         setDays(list);
+        const preloaded = hydratePreloadedPhotos(list);
+        if (Object.keys(preloaded).length > 0) {
+          setPhotosByDay((prev) => {
+            const merged = { ...preloaded, ...prev };
+            for (const [k, v] of Object.entries(preloaded)) {
+              merged[Number(k)] = v;
+            }
+            photosByDayRef.current = merged;
+            return merged;
+          });
+        }
         setLoadingDays(false);
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
-        setError(err instanceof Error ? err.message : "加载照片失败");
+        if (!cached) {
+          setError(err instanceof Error ? err.message : "加载照片失败");
+        }
         setLoadingDays(false);
       });
 
@@ -422,6 +640,15 @@ export function TimelineView({
       }
     };
   }, [filterKey]);
+
+  const effectivePhotosByDay = useMemo(() => {
+    if (!removedFileIds || removedFileIds.size === 0) return photosByDay;
+    const filtered: Record<number, PhotoItem[]> = {};
+    for (const [k, list] of Object.entries(photosByDay)) {
+      filtered[Number(k)] = list.filter((p) => !removedFileIds.has(p.fileid));
+    }
+    return filtered;
+  }, [photosByDay, removedFileIds]);
 
   const widthBucket = Math.round(containerWidth / 12);
   useEffect(() => {
@@ -725,7 +952,7 @@ export function TimelineView({
           pendingQueueRef.current.length > 0 &&
           !flushTimerRef.current
         ) {
-          flushTimerRef.current = window.setTimeout(flushBatch, 40);
+          flushTimerRef.current = window.setTimeout(flushBatch, 25);
         }
       });
   }, [effectiveFilter]);
@@ -754,8 +981,11 @@ export function TimelineView({
     }
 
     if (pendingQueueRef.current.length > 0) {
-      const delay = isScrubbing ? 160 : 30;
-      flushTimerRef.current = window.setTimeout(flushBatch, delay);
+      if (isScrubbing) {
+        flushTimerRef.current = window.setTimeout(flushBatch, 150);
+      } else {
+        flushBatch();
+      }
     }
   }, [layout, scrollTop, viewportH, isScrubbing, flushBatch]);
 
@@ -801,22 +1031,242 @@ export function TimelineView({
     [getListTop, getMaxScrollY, markScrolling],
   );
 
+  const flatLoadedPhotos = useCallback((): PhotoItem[] => {
+    const flat: PhotoItem[] = [];
+    for (const bucket of days) {
+      const list = effectivePhotosByDay[bucket.dayid];
+      if (list) flat.push(...list);
+    }
+    return flat;
+  }, [days, effectivePhotosByDay]);
+
   const handleSelectPhoto = useCallback(
-    (clicked: PhotoItem) => {
-      const flat: PhotoItem[] = [];
-      for (const bucket of days) {
-        const list = photosByDayRef.current[bucket.dayid];
-        if (list) flat.push(...list);
+    (clicked: PhotoItem, shiftKey: boolean) => {
+      if (selectMode) {
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          if (shiftKey && lastSelectedIdRef.current !== null) {
+            const flat = flatLoadedPhotos();
+            const a = flat.findIndex((p) => p.fileid === lastSelectedIdRef.current);
+            const b = flat.findIndex((p) => p.fileid === clicked.fileid);
+            if (a >= 0 && b >= 0) {
+              const [lo, hi] = a < b ? [a, b] : [b, a];
+              for (let i = lo; i <= hi; i += 1) {
+                next.add(flat[i].fileid);
+              }
+              lastSelectedIdRef.current = clicked.fileid;
+              return next;
+            }
+          }
+          if (next.has(clicked.fileid)) {
+            next.delete(clicked.fileid);
+          } else {
+            next.add(clicked.fileid);
+          }
+          lastSelectedIdRef.current = clicked.fileid;
+          return next;
+        });
+        return;
       }
+
+      const flat = flatLoadedPhotos();
       const idx = flat.findIndex((p) => p.fileid === clicked.fileid);
       if (idx >= 0) {
-        onOpenPhoto(flat, idx);
+        onOpenPhoto(flat, idx, coverTarget ?? null);
       } else {
-        onOpenPhoto([clicked], 0);
+        onOpenPhoto([clicked], 0, coverTarget ?? null);
       }
     },
-    [days, onOpenPhoto],
+    [selectMode, flatLoadedPhotos, onOpenPhoto, coverTarget],
   );
+
+  const handleLongPressPhoto = useCallback((photo: PhotoItem) => {
+    setContextPhoto(photo);
+  }, []);
+
+  const handleToggleDaySelection = useCallback((dayPhotos: PhotoItem[]) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      const allSelected = dayPhotos.every((p) => next.has(p.fileid));
+      for (const p of dayPhotos) {
+        if (allSelected) next.delete(p.fileid);
+        else next.add(p.fileid);
+      }
+      return next;
+    });
+  }, []);
+
+  const removeFileIdsFromLocalState = useCallback((idsToRemove: number[]) => {
+    const rmSet = new Set(idsToRemove);
+    setPhotosByDay((prev) => {
+      const next: Record<number, PhotoItem[]> = {};
+      for (const [dayid, list] of Object.entries(prev)) {
+        next[Number(dayid)] = list.filter((p) => !rmSet.has(p.fileid));
+      }
+      return next;
+    });
+    setDays((prev) =>
+      prev
+        .map((d) => {
+          const cur = photosByDayRef.current[d.dayid];
+          if (!cur) return d;
+          const removedInDay = cur.filter((p) => rmSet.has(p.fileid)).length;
+          return removedInDay > 0 ? { ...d, count: Math.max(0, d.count - removedInDay) } : d;
+        })
+        .filter((d) => d.count > 0),
+    );
+  }, []);
+
+  const selectedFileIds = useMemo(() => Array.from(selectedIds), [selectedIds]);
+
+  const removePhotosFromContextTag = useCallback(
+    async (ids: number[]) => {
+      if (!effectiveFilter.tags || ids.length === 0 || quickBusy) return;
+      setQuickBusy(true);
+      try {
+        const tagClusters = await fetchTags();
+        const targetTag = tagClusters.find((t) => t.name === effectiveFilter.tags);
+        if (!targetTag) {
+          showToast("未找到该标签");
+          return;
+        }
+        const res = await batchUpdatePhotoTags(ids, { remove: [targetTag.id] });
+        invalidateTagsCache();
+        if (res.succeeded.length > 0) {
+          removeFileIdsFromLocalState(res.succeeded);
+          setSelectedIds(new Set());
+          setSelectMode(false);
+          showToast(`已从「${title}」移出 ${res.succeeded.length} 项`);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "移出标签失败");
+      } finally {
+        setQuickBusy(false);
+      }
+    },
+    [effectiveFilter.tags, quickBusy, removeFileIdsFromLocalState, showToast, title],
+  );
+
+  const setPhotoAsActiveCover = useCallback(
+    async (photo: PhotoItem) => {
+      if (!coverTarget || quickBusy) return;
+      setQuickBusy(true);
+      try {
+        await setClusterCover(coverTarget.backend, coverTarget.name, photo.fileid);
+        notifyCoverChanged(coverTarget.backend, coverTarget.name, photo.fileid, photo.etag);
+        clearSmartCoverCache(coverTarget.backend, coverTarget.name);
+        setSelectedIds(new Set());
+        setSelectMode(false);
+        showToast(`已设为「${coverTarget.label}」的封面`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "设置封面失败");
+      } finally {
+        setQuickBusy(false);
+      }
+    },
+    [coverTarget, quickBusy, showToast],
+  );
+
+  const handleConfirmDelete = async () => {
+    if (!deleteConfirmIds || deleteConfirmIds.length === 0 || quickBusy) return;
+    setQuickBusy(true);
+    try {
+      if (deleteConfirmIds.length === 1) {
+        const id = deleteConfirmIds[0];
+        await deletePhoto(id);
+        invalidateDaysCache(false);
+        invalidateTagsCache();
+        removeFileIdsFromLocalState([id]);
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        setDeleteConfirmIds(null);
+        showToast("已删除（已移入回收站）");
+      } else {
+        const res = await batchDeletePhotos(deleteConfirmIds);
+        invalidateDaysCache(false);
+        invalidateTagsCache();
+        if (res.succeeded.length > 0) {
+          removeFileIdsFromLocalState(res.succeeded);
+          setSelectedIds(new Set());
+          setSelectMode(false);
+          setDeleteConfirmIds(null);
+          showToast(
+            res.failed.length > 0
+              ? `已删除 ${res.succeeded.length} 项（${res.failed.length} 项失败）`
+              : `已删除 ${res.succeeded.length} 项（已移入回收站）`,
+          );
+        } else {
+          showToast(res.failed[0]?.error || "删除照片失败");
+        }
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "删除失败");
+    } finally {
+      setQuickBusy(false);
+    }
+  };
+
+  // Build iOS Long-Press Context Menu items for a single photo tile
+  const photoContextItems = useMemo<ContextMenuItem[]>(() => {
+    if (!contextPhoto) return [];
+    const items: ContextMenuItem[] = [
+      {
+        id: "edit-tags",
+        label: "编辑标签",
+        icon: <Tag size={17} />,
+        onSelect: () => setTagSheetFileIds([contextPhoto.fileid]),
+      },
+    ];
+
+    if (coverTarget) {
+      items.push({
+        id: "set-cover",
+        label: `设为「${coverTarget.label}」封面`,
+        icon: <ImageIcon size={17} />,
+        onSelect: () => void setPhotoAsActiveCover(contextPhoto),
+      });
+    }
+
+    if (effectiveFilter.tags) {
+      items.push({
+        id: "remove-from-tag",
+        label: `从「${title}」移出`,
+        icon: <X size={17} />,
+        onSelect: () => void removePhotosFromContextTag([contextPhoto.fileid]),
+      });
+    }
+
+    items.push({
+      id: "multi-select",
+      label: "多选此项",
+      icon: <CheckSquare size={17} />,
+      onSelect: () => {
+        setSelectMode(true);
+        setSelectedIds(new Set([contextPhoto.fileid]));
+        lastSelectedIdRef.current = contextPhoto.fileid;
+      },
+    });
+
+    items.push({
+      id: "delete-photo",
+      label: contextPhoto.isvideo ? "删除视频" : "删除照片",
+      icon: <Trash2 size={17} />,
+      destructive: true,
+      onSelect: () => setDeleteConfirmIds([contextPhoto.fileid]),
+    });
+
+    return items;
+  }, [
+    contextPhoto,
+    coverTarget,
+    effectiveFilter.tags,
+    title,
+    setPhotoAsActiveCover,
+    removePhotosFromContextTag,
+  ]);
 
   // Dynamic title matching active media filter
   const resolvedTitle = showMediaFilters
@@ -834,16 +1284,36 @@ export function TimelineView({
   const DensityIcon =
     density === "compact" ? Grid3x3 : density === "justified" ? LayoutGrid : Grid2x2;
 
-  const densityButton = (
-    <button
-      type="button"
-      className="ios-circle-btn"
-      onClick={cycleDensity}
-      title={`切换网格视图（当前：${DENSITY_LABEL[density]}）`}
-      aria-label={`切换网格视图，当前为${DENSITY_LABEL[density]}`}
-    >
-      <DensityIcon size={16} strokeWidth={1.85} />
-    </button>
+  // Clean Apple Photos top bar: only "选择" + grid density + settings (no cluttered buttons!)
+  const navRightActions = (
+    <>
+      {days.length > 0 && (
+        <button
+          type="button"
+          className={`ios-pill-btn ${selectMode ? "is-active" : ""}`}
+          onClick={() => {
+            if (selectMode) {
+              setSelectMode(false);
+              setSelectedIds(new Set());
+              lastSelectedIdRef.current = null;
+            } else {
+              setSelectMode(true);
+            }
+          }}
+        >
+          {selectMode ? "取消" : "选择"}
+        </button>
+      )}
+      <button
+        type="button"
+        className="ios-circle-btn"
+        onClick={cycleDensity}
+        title={`切换网格视图（当前：${DENSITY_LABEL[density]}）`}
+        aria-label={`切换网格视图，当前为${DENSITY_LABEL[density]}`}
+      >
+        <DensityIcon size={16} strokeWidth={1.85} />
+      </button>
+    </>
   );
 
   const showScrubber =
@@ -870,13 +1340,19 @@ export function TimelineView({
         : `${formatCount(totalCount)} 项照片与视频`
     : `${formatCount(totalCount)} 项照片与视频`;
 
+  const selectedSinglePhoto = useMemo(() => {
+    if (!coverTarget || selectedFileIds.length !== 1) return null;
+    const id = selectedFileIds[0];
+    return flatLoadedPhotos().find((p) => p.fileid === id) ?? null;
+  }, [coverTarget, selectedFileIds, flatLoadedPhotos]);
+
   return (
-    <div className="timeline-page">
+    <div className={`timeline-page ${selectMode ? "timeline-page--selecting" : ""}`}>
       <IosNavBar
         title={resolvedTitle}
         subtitle={resolvedSubtitle}
         onBack={onBack}
-        rightAction={densityButton}
+        rightAction={navRightActions}
         onOpenSettings={onOpenSettings}
         belowTitle={
           showMediaFilters ? (
@@ -914,6 +1390,13 @@ export function TimelineView({
           ) : undefined
         }
       />
+
+      {toast && (
+        <div className="floating-toast" role="status">
+          <Check size={14} />
+          <span>{toast}</span>
+        </div>
+      )}
 
       {error && (
         <div className="empty-state">
@@ -976,10 +1459,16 @@ export function TimelineView({
                 key={item.bucket.dayid}
                 item={item}
                 showYearBanner={showYearBanners}
-                photos={photosByDay[item.bucket.dayid]}
+                photos={effectivePhotosByDay[item.bucket.dayid]}
                 density={density}
+                isMobile={isMobile}
+                eager={item.index < 3}
+                selectMode={selectMode}
+                selectedIds={selectedIds}
+                onToggleDaySelection={handleToggleDaySelection}
                 onMeasure={handleMeasureDay}
                 onSelectPhoto={handleSelectPhoto}
+                onLongPressPhoto={handleLongPressPhoto}
               />
             ))}
 
@@ -992,12 +1481,161 @@ export function TimelineView({
             )}
           </div>
 
-          {/* Apple Photos Classic Quiet Bottom Summary */}
           <footer className="library-footer tnum">
             <div className="library-footer__primary">{footerPrimaryText}</div>
             {yearSpanText && <div className="library-footer__sub">{yearSpanText}</div>}
           </footer>
         </>
+      )}
+
+      {/* Floating Batch Selection Action Bar */}
+      {selectMode && (
+        <div className="selection-bar" role="region" aria-label="批量操作栏">
+          <div className="selection-bar__info tnum">
+            {selectedFileIds.length > 0 ? `已选 ${selectedFileIds.length} 项` : "轻点照片多选"}
+          </div>
+          <div className="selection-bar__actions">
+            {selectedSinglePhoto && (
+              <button
+                type="button"
+                className="selection-bar__btn"
+                disabled={quickBusy}
+                onClick={() => void setPhotoAsActiveCover(selectedSinglePhoto)}
+              >
+                {quickBusy ? <Loader2 size={14} className="spin" /> : <ImageIcon size={14} />}
+                <span>设为封面</span>
+              </button>
+            )}
+            {effectiveFilter.tags && selectedFileIds.length > 0 && (
+              <button
+                type="button"
+                className="selection-bar__btn"
+                disabled={quickBusy}
+                onClick={() => void removePhotosFromContextTag(selectedFileIds)}
+              >
+                {quickBusy ? <Loader2 size={14} className="spin" /> : <X size={14} />}
+                <span>移出标签</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="selection-bar__btn selection-bar__btn--danger"
+              disabled={selectedFileIds.length === 0 || quickBusy}
+              onClick={() => setDeleteConfirmIds(selectedFileIds)}
+            >
+              <Trash2 size={14} />
+              <span>删除</span>
+            </button>
+            <button
+              type="button"
+              className="selection-bar__btn selection-bar__btn--primary"
+              disabled={selectedFileIds.length === 0 || quickBusy}
+              onClick={() => setTagSheetFileIds(selectedFileIds)}
+            >
+              <Tag size={14} />
+              <span>编辑标签</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Long-Press / Right-Click iOS Context Action Sheet */}
+      <ContextActionMenu
+        open={contextPhoto !== null}
+        title={contextPhoto ? formatFullDateTime(contextPhoto.epoch) : ""}
+        subtitle={contextPhoto?.basename}
+        previewUrl={
+          contextPhoto ? thumbUrl(contextPhoto.fileid, contextPhoto.etag, 256, true) : null
+        }
+        items={photoContextItems}
+        onClose={() => setContextPhoto(null)}
+      />
+
+      {/* Single / Batch Tag Editor Modal (lazy) */}
+      {tagSheetFileIds && (
+        <Suspense fallback={null}>
+          <BatchTagSheet
+            open={true}
+            fileids={tagSheetFileIds}
+            contextTagName={effectiveFilter.tags ?? null}
+            onClose={() => setTagSheetFileIds(null)}
+            onApplied={({ fileids, added, removed }) => {
+              if (
+                effectiveFilter.tags &&
+                removed.some((t) => t.name === effectiveFilter.tags)
+              ) {
+                removeFileIdsFromLocalState(fileids);
+              }
+              setSelectedIds(new Set());
+              setSelectMode(false);
+              const parts: string[] = [];
+              if (removed.length > 0) parts.push(`移除 ${removed.length} 个标签`);
+              if (added.length > 0) parts.push(`添加 ${added.length} 个标签`);
+              showToast(`已更新 ${fileids.length} 项（${parts.join("，")}）`);
+            }}
+          />
+        </Suspense>
+      )}
+
+      {/* Single / Batch Delete Confirmation Modal */}
+      {deleteConfirmIds && deleteConfirmIds.length > 0 && (
+        <div
+          className="sheet-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="确认删除"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !quickBusy) setDeleteConfirmIds(null);
+          }}
+        >
+          <div className="ios-sheet">
+            <div className="ios-sheet__header">
+              <span className="ios-sheet__title">
+                {deleteConfirmIds.length === 1
+                  ? "删除这项内容？"
+                  : `删除所选 ${deleteConfirmIds.length} 项？`}
+              </span>
+              <button
+                type="button"
+                className="ios-sheet__done"
+                disabled={quickBusy}
+                onClick={() => setDeleteConfirmIds(null)}
+              >
+                取消
+              </button>
+            </div>
+            <div className="ios-sheet__body">
+              <p style={{ fontSize: 14, color: "var(--ink-2)", lineHeight: 1.55 }}>
+                将移入 Nextcloud 回收站，如需找回可随时在 Nextcloud 回收站中恢复。
+              </p>
+              <button
+                type="button"
+                className="apple-btn-primary apple-btn-danger"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                }}
+                disabled={quickBusy}
+                onClick={() => void handleConfirmDelete()}
+              >
+                {quickBusy ? (
+                  <>
+                    <Loader2 size={15} className="spin" /> 正在删除...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 size={15} />{" "}
+                    {deleteConfirmIds.length === 1
+                      ? "移入回收站"
+                      : `移入回收站 (${deleteConfirmIds.length})`}
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {showScrubber && (

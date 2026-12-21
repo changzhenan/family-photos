@@ -1,11 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AmapPhotosView } from "./components/AmapPhotosView";
-import { PeopleView, TagsView } from "./components/CollectionsViews";
-import { ExploreView } from "./components/ExploreView";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IosNavBar } from "./components/IosNavBar";
-import { Lightbox } from "./components/Lightbox";
 import { LoginView } from "./components/LoginView";
-import { SettingsSheet } from "./components/SettingsSheet";
 import {
   SfDiscoverIcon,
   SfLibraryIcon,
@@ -13,7 +8,8 @@ import {
   SfMemoriesIcon,
 } from "./components/SfIcons";
 import { TimelineView } from "./components/TimelineView";
-import { fetchSession, logout } from "./lib/api";
+import { fetchBootstrap, logout } from "./lib/api";
+import { clearAllClientCaches } from "./lib/cache";
 import {
   buildRouteUrl,
   getDocumentTitle,
@@ -28,22 +24,74 @@ import {
 import { ThemeProvider } from "./lib/theme";
 import type {
   AppTab,
+  CoverTarget,
+  DayBucket,
   DrilldownState,
   MediaFilter,
   PersonCluster,
   PhotoItem,
+  PhotoTag,
   PlaceCluster,
   SessionState,
   TagCluster,
+  TimelineFilter,
 } from "./types";
+
+// Code-split heavy/non-initial views (removes Leaflet ~155KB + CSS from first screen!)
+const AmapPhotosView = lazy(() =>
+  import("./components/AmapPhotosView").then((m) => ({ default: m.AmapPhotosView })),
+);
+const ExploreView = lazy(() =>
+  import("./components/ExploreView").then((m) => ({ default: m.ExploreView })),
+);
+const PeopleView = lazy(() =>
+  import("./components/CollectionsViews").then((m) => ({ default: m.PeopleView })),
+);
+const TagsView = lazy(() =>
+  import("./components/CollectionsViews").then((m) => ({ default: m.TagsView })),
+);
+const Lightbox = lazy(() =>
+  import("./components/Lightbox").then((m) => ({ default: m.Lightbox })),
+);
+const SettingsSheet = lazy(() =>
+  import("./components/SettingsSheet").then((m) => ({ default: m.SettingsSheet })),
+);
 
 interface LightboxState {
   photos: PhotoItem[];
   index: number;
+  coverContext?: CoverTarget | null;
+}
+
+function getInitialBootstrapFilter(route: NavRouteState): {
+  includeDays: boolean;
+  filter?: TimelineFilter;
+} {
+  if (route.drilldown) {
+    return { includeDays: true, filter: route.drilldown.filter };
+  }
+  if (route.tab === "library") {
+    const filter: TimelineFilter = {};
+    if (route.mediaFilter === "fav") filter.fav = true;
+    if (route.mediaFilter === "vid") filter.vid = true;
+    return { includeDays: true, filter };
+  }
+  return { includeDays: false };
+}
+
+function RouteFallback() {
+  return (
+    <div className="day-placeholder photo-grid photo-grid--comfortable" style={{ paddingTop: 18 }}>
+      {Array.from({ length: 12 }).map((_, i) => (
+        <div key={i} className="skeleton-box" />
+      ))}
+    </div>
+  );
 }
 
 function AppShell() {
   const [session, setSession] = useState<SessionState | null>(null);
+  const [bootstrapDays, setBootstrapDays] = useState<DayBucket[] | null>(null);
   const [route, setRoute] = useState<NavRouteState>(() => resolveInitialRoute());
   const [discoverSub, setDiscoverSub] = useState<"people" | "tags">(() =>
     loadDiscoverSub(route.tab),
@@ -53,6 +101,8 @@ function AppShell() {
   const [mapFocus, setMapFocus] = useState<{ lat: number; lon: number; label?: string } | null>(
     null,
   );
+  const [removedDrillFileIds, setRemovedDrillFileIds] = useState<Set<number>>(() => new Set());
+  const [deletedFileIds, setDeletedFileIds] = useState<Set<number>>(() => new Set());
 
   const { tab, mediaFilter, drilldown } = route;
 
@@ -62,17 +112,26 @@ function AppShell() {
   const lightboxOpenRef = useRef(false);
   lightboxOpenRef.current = lightbox !== null;
 
+  // Single combined bootstrap call: verifies session + loads initial days + warms first-screen thumbs
   useEffect(() => {
-    void fetchSession()
-      .then((s) => setSession(s))
-      .catch(() =>
+    const controller = new AbortController();
+    const { includeDays, filter } = getInitialBootstrapFilter(routeRef.current);
+    void fetchBootstrap(filter, includeDays, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        if (res.days) setBootstrapDays(res.days);
+        setSession(res.session);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
         setSession({
           authenticated: false,
           autoAuth: false,
           user: null,
           adminUrl: "",
-        }),
-      );
+        });
+      });
+    return () => controller.abort();
   }, []);
 
   // Normalize initial history entry so refresh / back always has an explicit URL
@@ -94,6 +153,7 @@ function AppShell() {
       setDiscoverSub(route.tab);
       saveDiscoverSub(route.tab);
     }
+    setRemovedDrillFileIds(new Set());
   }, [route]);
 
   // Support browser back/forward and iOS/Android swipe-back
@@ -121,6 +181,7 @@ function AppShell() {
       } else {
         window.history.replaceState(state, "", nextUrl);
       }
+      setBootstrapDays(null);
       setRoute(next);
     },
     [],
@@ -152,10 +213,13 @@ function AppShell() {
     [commitRoute],
   );
 
-  const openPhoto = useCallback((photos: PhotoItem[], index: number) => {
-    window.history.pushState({ fpLightbox: true }, "");
-    setLightbox({ photos, index });
-  }, []);
+  const openPhoto = useCallback(
+    (photos: PhotoItem[], index: number, coverContext?: CoverTarget | null) => {
+      window.history.pushState({ fpLightbox: true }, "");
+      setLightbox({ photos, index, coverContext: coverContext ?? null });
+    },
+    [],
+  );
 
   const closeLightbox = useCallback(() => {
     setLightbox(null);
@@ -184,6 +248,7 @@ function AppShell() {
       drilldown: null,
     };
     if (window.history.state?.fpDrilldown) {
+      setBootstrapDays(null);
       setRoute(parentRoute);
       window.history.back();
     } else {
@@ -245,10 +310,74 @@ function AppShell() {
 
   const handleLogout = async () => {
     await logout().catch(() => undefined);
+    clearAllClientCaches();
+    setBootstrapDays(null);
     setSession((prev) =>
       prev ? { ...prev, authenticated: false, user: null } : prev,
     );
   };
+
+  const handleLightboxPhotoTagsChanged = useCallback(
+    (fileid: number, change: { added?: PhotoTag; removed?: PhotoTag }) => {
+      const activeTag = routeRef.current.drilldown?.filter.tags;
+      if (activeTag && change.removed && change.removed.name === activeTag) {
+        setRemovedDrillFileIds((prev) => {
+          const next = new Set(prev);
+          next.add(fileid);
+          return next;
+        });
+      }
+    },
+    [],
+  );
+
+  const handleLightboxPhotoDeleted = useCallback((fileid: number) => {
+    setDeletedFileIds((prev) => {
+      const next = new Set(prev);
+      next.add(fileid);
+      return next;
+    });
+    setLightbox((prev) => {
+      if (!prev) return null;
+      const nextPhotos = prev.photos.filter((p) => p.fileid !== fileid);
+      if (nextPhotos.length === 0) {
+        if (window.history.state?.fpLightbox) {
+          window.history.back();
+        }
+        return null;
+      }
+      const nextIdx = Math.min(prev.index, nextPhotos.length - 1);
+      return { ...prev, photos: nextPhotos, index: nextIdx };
+    });
+  }, []);
+
+  const combinedRemovedIds = useMemo(() => {
+    if (removedDrillFileIds.size === 0) return deletedFileIds;
+    if (deletedFileIds.size === 0) return removedDrillFileIds;
+    const merged = new Set(removedDrillFileIds);
+    for (const id of deletedFileIds) merged.add(id);
+    return merged;
+  }, [removedDrillFileIds, deletedFileIds]);
+
+  // Derive cover target when inside a Person or Tag drilldown
+  const drilldownCoverTarget = useMemo<CoverTarget | null>(() => {
+    if (!drilldown) return null;
+    if (drilldown.filter.recognize) {
+      return {
+        backend: "recognize",
+        name: drilldown.filter.recognize,
+        label: drilldown.title,
+      };
+    }
+    if (drilldown.filter.tags) {
+      return {
+        backend: "tags",
+        name: drilldown.filter.tags,
+        label: drilldown.title,
+      };
+    }
+    return null;
+  }, [drilldown]);
 
   // Native Apple-style Splash Screen while verifying session
   if (!session) {
@@ -278,6 +407,9 @@ function AppShell() {
             title={drilldown.title}
             subtitle={drilldown.subtitle}
             filter={drilldown.filter}
+            initialDays={bootstrapDays}
+            coverTarget={drilldownCoverTarget}
+            removedFileIds={combinedRemovedIds}
             onBack={closeDrilldown}
             onOpenPhoto={openPhoto}
             onOpenSettings={handleOpenSettings}
@@ -285,6 +417,8 @@ function AppShell() {
         ) : tab === "library" ? (
           <TimelineView
             title="图库"
+            initialDays={bootstrapDays}
+            removedFileIds={deletedFileIds}
             showMediaFilters
             mediaFilter={mediaFilter}
             onMediaFilterChange={handleMediaFilterChange}
@@ -292,21 +426,25 @@ function AppShell() {
             onOpenSettings={handleOpenSettings}
           />
         ) : tab === "map" ? (
-          <AmapPhotosView
-            focusCoord={mapFocus}
-            onClearFocus={handleClearFocus}
-            onOpenPhoto={openPhoto}
-            onOpenPlaceGallery={openPlace}
-            onOpenSettings={handleOpenSettings}
-          />
+          <Suspense fallback={<RouteFallback />}>
+            <AmapPhotosView
+              focusCoord={mapFocus}
+              onClearFocus={handleClearFocus}
+              onOpenPhoto={openPhoto}
+              onOpenPlaceGallery={openPlace}
+              onOpenSettings={handleOpenSettings}
+            />
+          </Suspense>
         ) : tab === "explore" ? (
-          <ExploreView
-            onOpenPhoto={openPhoto}
-            onOpenPlace={openPlace}
-            onOpenPerson={openPerson}
-            onGoToTab={(target) => switchTab(target === "discover" ? "people" : target)}
-            onOpenSettings={handleOpenSettings}
-          />
+          <Suspense fallback={<RouteFallback />}>
+            <ExploreView
+              onOpenPhoto={openPhoto}
+              onOpenPlace={openPlace}
+              onOpenPerson={openPerson}
+              onGoToTab={(target) => switchTab(target === "discover" ? "people" : target)}
+              onOpenSettings={handleOpenSettings}
+            />
+          </Suspense>
         ) : (
           <div className="discover-page">
             <IosNavBar
@@ -335,11 +473,13 @@ function AppShell() {
                 </div>
               }
             />
-            {tab === "people" ? (
-              <PeopleView onSelect={openPerson} />
-            ) : (
-              <TagsView onSelect={openTag} />
-            )}
+            <Suspense fallback={<RouteFallback />}>
+              {tab === "people" ? (
+                <PeopleView onSelect={openPerson} />
+              ) : (
+                <TagsView onSelect={openTag} />
+              )}
+            </Suspense>
           </div>
         )}
       </main>
@@ -384,25 +524,34 @@ function AppShell() {
         </button>
       </nav>
 
-      {/* iOS Settings / Appearance Action Sheet */}
-      <SettingsSheet
-        open={settingsOpen}
-        session={session}
-        onClose={() => setSettingsOpen(false)}
-        onLogout={handleLogout}
-      />
+      {/* iOS Settings / Appearance Action Sheet (lazy) */}
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsSheet
+            open={settingsOpen}
+            session={session}
+            onClose={() => setSettingsOpen(false)}
+            onLogout={handleLogout}
+          />
+        </Suspense>
+      )}
 
-      {/* Full-Screen Lightbox */}
+      {/* Full-Screen Lightbox (lazy) */}
       {lightbox && (
-        <Lightbox
-          photos={lightbox.photos}
-          index={lightbox.index}
-          onChangeIndex={(next) =>
-            setLightbox((prev) => (prev ? { ...prev, index: next } : null))
-          }
-          onClose={closeLightbox}
-          onJumpToMap={handleJumpToMap}
-        />
+        <Suspense fallback={null}>
+          <Lightbox
+            photos={lightbox.photos}
+            index={lightbox.index}
+            coverContext={lightbox.coverContext}
+            onChangeIndex={(next) =>
+              setLightbox((prev) => (prev ? { ...prev, index: next } : null))
+            }
+            onClose={closeLightbox}
+            onJumpToMap={handleJumpToMap}
+            onPhotoTagsChanged={handleLightboxPhotoTagsChanged}
+            onPhotoDeleted={handleLightboxPhotoDeleted}
+          />
+        </Suspense>
       )}
     </div>
   );

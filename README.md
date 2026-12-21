@@ -1,10 +1,10 @@
 <img src="assets/icon.svg" width="72" height="72" alt="家庭相册图标">
 
-# 家庭相册 · Apple 风格只读预览
+# 家庭相册 · Apple 风格 Web 客户端
 
-基于 **Nextcloud + Memories** 的只读家庭相册 Web 应用。前端采用 Apple Photos 风格（浅色为主、支持 OLED 深色模式），提供时间线、照片地图、精选回忆、人物与标签浏览；内置 Node.js 轻量只读代理，不修改 Nextcloud 中的任何数据。
+基于 **Nextcloud + Memories** 的家庭相册 Web 应用。前端采用 Apple Photos 风格（浅色为主、支持 OLED 深色模式），提供时间线、照片地图、精选回忆、人物与标签浏览，并支持长按/批量标签编辑、人物与标签封面自定义及照片安全移入回收站；内置 Node.js 轻量代理与缩略图批处理缓存，仅开放受控的只读与轻量管理接口。
 
-> 本项目只包含相册前端与只读代理服务源码，不包含个人配置、个人数据或私人打标脚本。
+> 本项目只包含相册前端与代理服务源码，不包含个人配置、个人数据或私人打标脚本。
 
 > **完整自托管部署教程**（Nextcloud + Memories 全家桶安装配置、本地 AI 人脸/视觉模型下载与打标、PWA 部署、Tailscale 内网穿透）：见 **[docs/SELF_HOSTING.md](docs/SELF_HOSTING.md)**。
 
@@ -33,7 +33,9 @@
 - **时间线**：按日分桶、可视区域懒加载、年份快跳与拖动条、那年今日、日期/地点筛选。
 - **照片地图**：Leaflet + 高德中文路网/卫星瓦片，内置 WGS-84 ↔ GCJ-02 坐标纠偏，图片聚合气泡与侧边抽屉浏览。
 - **精选回忆 / 地点 / 人物 / 标签**：对接 Memories 的 albums / places / recognize / tags 聚类数据。
-- **严格只读代理**：仅放行 `GET` / `HEAD`，并限定 Memories 只读接口白名单；上传、删除、命名等管理操作请直接前往原 Nextcloud 处理。
+- **受控代理与轻量整理**：浏览接口仅放行 `GET` / `HEAD` 白名单；管理能力限定在独立的 `/api/manage/*` 接口，支持单张/批量增删照片标签、标签重命名/删除、手动设置人物与标签封面，以及将照片安全移入 Nextcloud 回收站（上传、共享等完整管理操作仍可前往原 Nextcloud 处理）。
+- **移动端长按交互**：遵循 iOS Photos 交互习惯，长按照片（桌面端右键）可直接编辑标签、设为封面、多选或删除；长按人物头像或标签卡片可更换封面、重命名或删除标签。
+- **首屏与缩略图加速**：合并 `/api/bootstrap` 启动请求、复用 `/api/days` 首屏预加载数据、路由级代码分包，并在服务端透明合并 Memories `multipreview` 缩略图批请求与内存 LRU 缓存。
 - **登录与会话**：支持浏览器登录框（会话 30 天，HttpOnly Cookie），也支持通过环境变量配置账号实现免登录内网浏览。
 - **PWA**：支持添加到主屏幕、Service Worker 缓存与图标。
 - **静态资源优化**：生产服务内置 Brotli / Gzip 压缩、SPA 回退路由与缓存策略。
@@ -42,7 +44,7 @@
 
 - **前端**：React 19、TypeScript、Vite 6、Leaflet、lucide-react
 - **服务端**：Node.js 原生 `http` / `https` 模块（零额外依赖）
-- **数据来源**：Nextcloud + Memories 只读 API
+- **数据来源**：Nextcloud + Memories API / WebDAV SystemTags
 
 ## 项目结构
 
@@ -66,7 +68,7 @@
     ├── src/                    # 前端源码（组件、样式、API 封装）
     └── server/
         ├── index.mjs           # 静态托管 + Brotli/Gzip + HTTPS/HTTP 入口
-        └── proxy.mjs           # 认证 + Nextcloud/Memories 只读白名单代理
+        └── proxy.mjs           # 认证 + 白名单代理 + 缩略图批合并缓存 + 轻量管理接口
 ```
 
 ## 工作方式
@@ -81,8 +83,9 @@ family-photos/server/index.mjs
 ```
 
 - 前端只请求同源 `/api/*`，不直接接触 Nextcloud 地址与密码。
-- `proxy.mjs` 只放行以下只读路径前缀：`/apps/memories/api/days`、`clusters/`、`map/`、`image/preview/`、`image/info/`、`stream/`、`video/livephoto/`、`folders/sub`、`config`、`/ocs/v2.php/cloud/user`、`/avatar/`。
-- 被代理的请求仅允许 `GET` / `HEAD`，包含 `..` 的路径会被直接拒绝。
+- `/api/nc/*` 仅允许 `GET` / `HEAD` 并限定在白名单路径前缀：`/apps/memories/api/days`、`clusters/`、`map/`、`image/preview/`、`image/info/`、`stream/`、`video/livephoto/`、`folders/sub`、`config`、`/ocs/v2.php/cloud/user`、`/avatar/`；包含 `..` 的路径会被直接拒绝。
+- `/api/manage/*` 提供鉴权后的受控写操作（标签增删改与批量打标、人物/标签封面设置、照片移入 Nextcloud 回收站），均通过 Nextcloud 原生 Memories / SystemTags 接口执行并沿用当前登录用户的权限校验。
+- 代理层对 `<=512px` 缩略图自动启用微批 `multipreview` 合并与 80 MB 内存 LRU 缓存，并对 `/api/bootstrap` 等 JSON 响应启用 Brotli/Gzip 压缩。
 - 开发模式下由 Vite 插件复用同一套 `handleApiRequest`，行为与生产一致。
 
 ## 前置要求
@@ -148,7 +151,7 @@ npm run dev:lan    # 带热更新，局域网可访问（0.0.0.0:5180）
   ```
 
 - 完整部署步骤（Docker 安装 Nextcloud + Memories、HTTPS、AI 打标、PWA、内网穿透）见 [docs/SELF_HOSTING.md](docs/SELF_HOSTING.md)。
-- 本项目是**只读预览层**，不提供上传、删除、修改接口；被代理请求仅允许 `GET` / `HEAD`，且受只读白名单限制。
+- `/api/nc/*` 仅允许 `GET` / `HEAD` 且受路径白名单限制；写操作仅限定在鉴权后的 `/api/manage/*`（标签管理、封面设置、照片移入 Nextcloud 回收站，均受 Nextcloud 原生权限约束，不提供任意文件写入或覆盖）。
 - 浏览器登录成功后，会话保存在服务端 `.sessions.json`（权限 `0600`）；退出登录会清除当前会话。
 - 请勿将 `.env`、`.env.local`、`.sessions.json`、`certs/`、`node_modules/`、`dist/` 提交或打包分发。
 - 地图瓦片来自公开高德瓦片地址，使用前请自行确认相关服务条款与合规要求。

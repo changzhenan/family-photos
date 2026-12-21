@@ -148,6 +148,6 @@ const server = useHttps
 const protocol = useHttps ? "https" : "http";
 
 server.listen(config.port, config.host, () => {
-  console.log(`[家庭相册预览] 服务已启动 (Brotli/Gzip): ${protocol}://${config.host}:${config.port}`);
-  console.log(`[家庭相册预览] Nextcloud 只读代理目标: ${config.ncUrl}`);
+  console.log(`[家庭相册] 服务已启动 (Brotli/Gzip): ${protocol}://${config.host}:${config.port}`);
+  console.log(`[家庭相册] Nextcloud 代理目标: ${config.ncUrl}`);
 });

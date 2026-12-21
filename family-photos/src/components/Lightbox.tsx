@@ -1,24 +1,45 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
+import "leaflet/dist/leaflet.css";
 import {
   Camera,
+  Check,
   ChevronLeft,
   ChevronRight,
   Download,
+  Image as ImageIcon,
   Info,
+  Loader2,
   MapPin,
+  Plus,
   Sparkles,
+  Tag,
+  Trash2,
+  Users,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import {
+  createSystemTag,
+  deletePhoto,
+  fetchAllSystemTags,
   fetchPhotoInfo,
+  fetchTags,
   highResUrl,
   livePhotoUrl,
+  setClusterCover,
   streamUrl,
   thumbUrl,
+  updatePhotoTags,
 } from "../lib/api";
+import {
+  getCachedAllSystemTags,
+  invalidateDaysCache,
+  invalidateTagsCache,
+  notifyCoverChanged,
+  setCachedAllSystemTags,
+} from "../lib/cache";
 import {
   formatAperture,
   formatBytes,
@@ -27,14 +48,19 @@ import {
   formatFullDateTime,
 } from "../lib/format";
 import { wgs84ToGcj02 } from "../lib/geo";
-import type { PhotoInfo, PhotoItem } from "../types";
+import type { CoverTarget, PhotoInfo, PhotoItem, PhotoTag, SystemTagItem } from "../types";
 
 interface LightboxProps {
   photos: PhotoItem[];
   index: number;
+  /** Active person/tag context when Lightbox was opened from a drilldown */
+  coverContext?: CoverTarget | null;
   onChangeIndex: (next: number) => void;
   onClose: () => void;
   onJumpToMap?: (lat: number, lon: number, label?: string) => void;
+  onPhotoTagsChanged?: (fileid: number, change: { added?: PhotoTag; removed?: PhotoTag }) => void;
+  onPhotoDeleted?: (fileid: number) => void;
+  onCoverUpdated?: (target: CoverTarget, photo: PhotoItem) => void;
 }
 
 function MiniAmap({ lat, lon }: { lat: number; lon: number }) {
@@ -78,9 +104,13 @@ function MiniAmap({ lat, lon }: { lat: number; lon: number }) {
 export function Lightbox({
   photos,
   index,
+  coverContext,
   onChangeIndex,
   onClose,
   onJumpToMap,
+  onPhotoTagsChanged,
+  onPhotoDeleted,
+  onCoverUpdated,
 }: LightboxProps) {
   const photo = photos[index];
   const [showInfo, setShowInfo] = useState(false);
@@ -90,16 +120,44 @@ export function Lightbox({
   const [playingLive, setPlayingLive] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
 
+  // Inline Tag Editing State
+  const [allTags, setAllTags] = useState<SystemTagItem[]>(() => getCachedAllSystemTags() ?? []);
+  const [tagInput, setTagInput] = useState("");
+  const [tagBusyId, setTagBusyId] = useState<number | "new" | null>(null);
+  const [coverBusyKey, setCoverBusyKey] = useState<string | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deletingPhoto, setDeletingPhoto] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const tagInputRef = useRef<HTMLInputElement | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const touchStartX = useRef<number | null>(null);
   const touchStartY = useRef<number | null>(null);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToast(null);
+    }, 2400);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   // Reset zoom and live photo state on photo change
   useEffect(() => {
     setZoom(1);
     setPlayingLive(false);
+    setTagInput("");
+    setConfirmDeleteOpen(false);
   }, [photo?.fileid]);
 
-  // Fetch EXIF & metadata
+  // Fetch EXIF & metadata (fixed: no PlacesBackend error!)
   useEffect(() => {
     if (!photo) return;
     const controller = new AbortController();
@@ -116,6 +174,38 @@ export function Lightbox({
     return () => controller.abort();
   }, [photo?.fileid]);
 
+  // Lazy-load full tag list when inspector is open
+  useEffect(() => {
+    if (!showInfo) return;
+    if (allTags.length > 0) return;
+    const controller = new AbortController();
+    void Promise.allSettled([
+      fetchAllSystemTags(controller.signal),
+      fetchTags(controller.signal),
+    ]).then(([sysRes, clusterRes]) => {
+      if (controller.signal.aborted) return;
+      const countMap = new Map<number, number>();
+      if (clusterRes.status === "fulfilled") {
+        for (const c of clusterRes.value) countMap.set(c.id, c.count);
+      }
+      const merged = new Map<number, SystemTagItem>();
+      if (sysRes.status === "fulfilled") {
+        for (const t of sysRes.value) merged.set(t.id, { ...t, count: countMap.get(t.id) ?? 0 });
+      }
+      if (clusterRes.status === "fulfilled") {
+        for (const c of clusterRes.value) {
+          if (!merged.has(c.id)) merged.set(c.id, { id: c.id, name: c.name, count: c.count });
+        }
+      }
+      const list = Array.from(merged.values()).sort(
+        (a, b) => (b.count ?? 0) - (a.count ?? 0) || a.name.localeCompare(b.name, "zh-CN"),
+      );
+      setAllTags(list);
+      setCachedAllSystemTags(list);
+    });
+    return () => controller.abort();
+  }, [showInfo, allTags.length]);
+
   // Preload adjacent high-res photos for instant arrow switching
   useEffect(() => {
     const preload = (idx: number) => {
@@ -128,20 +218,40 @@ export function Lightbox({
     preload(index - 1);
   }, [photos, index]);
 
-  // Keyboard shortcuts
+  // Keyboard shortcuts (ignored while typing inside an input)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-      else if (e.key === "ArrowLeft" && index > 0) onChangeIndex(index - 1);
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+
+      if (e.key === "Escape") {
+        if (confirmDeleteOpen) {
+          if (!deletingPhoto) setConfirmDeleteOpen(false);
+          return;
+        }
+        if (isTyping) {
+          (target as HTMLInputElement).blur();
+          return;
+        }
+        onClose();
+        return;
+      }
+      if (isTyping || confirmDeleteOpen) return;
+
+      if (e.key === "ArrowLeft" && index > 0) onChangeIndex(index - 1);
       else if (e.key === "ArrowRight" && index < photos.length - 1) onChangeIndex(index + 1);
       else if (e.key === "i" || e.key === "I") setShowInfo((s) => !s);
-      else if (e.key === "+" || e.key === "=") setZoom((z) => Math.min(3, +(z + 0.5).toFixed(1)));
+      else if (e.key === "t" || e.key === "T") {
+        setShowInfo(true);
+        window.setTimeout(() => tagInputRef.current?.focus(), 60);
+      } else if (e.key === "+" || e.key === "=") setZoom((z) => Math.min(3, +(z + 0.5).toFixed(1)));
       else if (e.key === "-") setZoom((z) => Math.max(1, +(z - 0.5).toFixed(1)));
       else if (e.key === "0") setZoom(1);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [index, photos.length, onChangeIndex, onClose]);
+  }, [index, photos.length, onChangeIndex, onClose, confirmDeleteOpen, deletingPhoto]);
 
   // Prevent background page scroll
   useEffect(() => {
@@ -161,6 +271,24 @@ export function Lightbox({
       realIndex: start + offset,
     }));
   }, [photos, index]);
+
+  const photoTags = info?.tags ?? [];
+  const photoTagIdSet = useMemo(() => new Set(photoTags.map((t) => t.id)), [photoTags]);
+
+  const tagSuggestions = useMemo(() => {
+    const q = tagInput.trim().toLowerCase();
+    const candidates = allTags.filter((t) => !photoTagIdSet.has(t.id));
+    if (!q) return candidates.slice(0, 12);
+    return candidates.filter((t) => t.name.toLowerCase().includes(q)).slice(0, 12);
+  }, [allTags, photoTagIdSet, tagInput]);
+
+  const exactTagExists = useMemo(() => {
+    const q = tagInput.trim().toLowerCase();
+    if (!q) return true;
+    return allTags.some(
+      (t) => t.name.toLowerCase() === q || t.name.replace(/^#/, "").toLowerCase() === q,
+    );
+  }, [allTags, tagInput]);
 
   if (!photo) return null;
 
@@ -183,6 +311,128 @@ export function Lightbox({
   const exposure = formatExposure(exif?.ExposureTime);
   const focal = formatFocalLength(exif?.FocalLengthIn35mmFormat ?? exif?.FocalLength);
   const iso = exif?.ISO ? `ISO ${exif.ISO}` : null;
+
+  const handleRemoveTag = async (tag: PhotoTag) => {
+    if (tagBusyId !== null) return;
+    setTagBusyId(tag.id);
+    const prevTags = photoTags;
+    setInfo((prev) =>
+      prev ? { ...prev, tags: (prev.tags ?? []).filter((t) => t.id !== tag.id) } : prev,
+    );
+    try {
+      await updatePhotoTags(photo.fileid, { remove: [tag.id] });
+      invalidateTagsCache();
+      onPhotoTagsChanged?.(photo.fileid, { removed: tag });
+      showToast(`已移除标签「${tag.name.replace(/^#/, "")}」`);
+    } catch (err) {
+      setInfo((prev) => (prev ? { ...prev, tags: prevTags } : prev));
+      showToast(err instanceof Error ? err.message : "移除标签失败");
+    } finally {
+      setTagBusyId(null);
+    }
+  };
+
+  const handleAddTag = async (tag: PhotoTag) => {
+    if (tagBusyId !== null || photoTagIdSet.has(tag.id)) return;
+    setTagBusyId(tag.id);
+    const prevTags = photoTags;
+    setInfo((prev) =>
+      prev
+        ? {
+            ...prev,
+            tags: [...(prev.tags ?? []), tag].sort((a, b) => a.name.localeCompare(b.name, "zh-CN")),
+          }
+        : prev,
+    );
+    setTagInput("");
+    try {
+      await updatePhotoTags(photo.fileid, { add: [tag.id] });
+      invalidateTagsCache();
+      onPhotoTagsChanged?.(photo.fileid, { added: tag });
+      showToast(`已添加标签「${tag.name.replace(/^#/, "")}」`);
+    } catch (err) {
+      setInfo((prev) => (prev ? { ...prev, tags: prevTags } : prev));
+      showToast(err instanceof Error ? err.message : "添加标签失败");
+    } finally {
+      setTagBusyId(null);
+    }
+  };
+
+  const handleCreateAndAddTag = async () => {
+    const trimmed = tagInput.trim();
+    if (!trimmed || tagBusyId !== null) return;
+    setTagBusyId("new");
+    try {
+      const created = await createSystemTag(trimmed);
+      const newTag: PhotoTag = { id: created.id, name: created.name };
+      setAllTags((prev) => {
+        if (prev.some((t) => t.id === created.id)) return prev;
+        const next = [{ ...newTag, count: 1 }, ...prev];
+        setCachedAllSystemTags(next);
+        return next;
+      });
+      await updatePhotoTags(photo.fileid, { add: [created.id] });
+      invalidateTagsCache();
+      setInfo((prev) =>
+        prev
+          ? {
+              ...prev,
+              tags: [...(prev.tags ?? []), newTag].sort((a, b) =>
+                a.name.localeCompare(b.name, "zh-CN"),
+              ),
+            }
+          : prev,
+      );
+      setTagInput("");
+      onPhotoTagsChanged?.(photo.fileid, { added: newTag });
+      showToast(`已创建并添加「${created.name.replace(/^#/, "")}」`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "创建标签失败");
+    } finally {
+      setTagBusyId(null);
+    }
+  };
+
+  const handleSetAsCover = async (target: CoverTarget) => {
+    const busyKey = `${target.backend}:${target.name}`;
+    if (coverBusyKey !== null) return;
+    setCoverBusyKey(busyKey);
+    try {
+      await setClusterCover(target.backend, target.name, photo.fileid);
+      notifyCoverChanged(target.backend, target.name, photo.fileid, photo.etag);
+      onCoverUpdated?.(target, photo);
+      showToast(`已设为「${target.label}」的封面`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "设置封面失败");
+    } finally {
+      setCoverBusyKey(null);
+    }
+  };
+
+  const handleOpenTagEditor = () => {
+    setShowInfo(true);
+    window.setTimeout(() => {
+      tagInputRef.current?.focus();
+      tagInputRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 60);
+  };
+
+  const handleConfirmDeletePhoto = async () => {
+    if (deletingPhoto) return;
+    setDeletingPhoto(true);
+    try {
+      await deletePhoto(photo.fileid);
+      invalidateDaysCache(false);
+      invalidateTagsCache();
+      setConfirmDeleteOpen(false);
+      onPhotoDeleted?.(photo.fileid);
+      showToast("已删除并移入回收站");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "删除失败");
+    } finally {
+      setDeletingPhoto(false);
+    }
+  };
 
   return (
     <div
@@ -207,6 +457,23 @@ export function Lightbox({
         </div>
 
         <div className="lightbox__actions">
+          {coverContext && (
+            <button
+              type="button"
+              className="lb-btn lb-btn--accent"
+              disabled={coverBusyKey !== null}
+              onClick={() => void handleSetAsCover(coverContext)}
+              title={`设为「${coverContext.label}」封面`}
+            >
+              {coverBusyKey === `${coverContext.backend}:${coverContext.name}` ? (
+                <Loader2 size={14} className="spin" />
+              ) : (
+                <ImageIcon size={14} />
+              )}
+              <span className="lb-btn__label">设为封面</span>
+            </button>
+          )}
+
           {photo.liveid && !photo.isvideo ? (
             <button
               type="button"
@@ -218,17 +485,25 @@ export function Lightbox({
             </button>
           ) : null}
 
+          <button
+            type="button"
+            className={`lb-btn ${showInfo ? "is-active" : ""}`}
+            onClick={handleOpenTagEditor}
+            title="编辑标签 (T)"
+          >
+            <Tag size={15} />
+            <span className="lb-btn__label">标签</span>
+          </button>
+
           {!photo.isvideo && (
-            <>
-              <button
-                type="button"
-                className="lb-btn"
-                onClick={() => setZoom((z) => (z > 1 ? 1 : 2))}
-                title={zoom > 1 ? "还原缩放" : "放大"}
-              >
-                {zoom > 1 ? <ZoomOut size={16} /> : <ZoomIn size={16} />}
-              </button>
-            </>
+            <button
+              type="button"
+              className="lb-btn"
+              onClick={() => setZoom((z) => (z > 1 ? 1 : 2))}
+              title={zoom > 1 ? "还原缩放" : "放大"}
+            >
+              {zoom > 1 ? <ZoomOut size={16} /> : <ZoomIn size={16} />}
+            </button>
           )}
 
           <a
@@ -239,6 +514,16 @@ export function Lightbox({
           >
             <Download size={16} />
           </a>
+
+          <button
+            type="button"
+            className="lb-btn lb-btn--danger"
+            disabled={deletingPhoto}
+            onClick={() => setConfirmDeleteOpen(true)}
+            title={photo.isvideo ? "删除视频" : "删除照片"}
+          >
+            <Trash2 size={15} />
+          </button>
 
           <button
             type="button"
@@ -255,7 +540,15 @@ export function Lightbox({
         </div>
       </div>
 
-      {/* Center Stage + Optional EXIF Inspector */}
+      {/* Subtle Toast Notification */}
+      {toast && (
+        <div className="lb-toast" role="status">
+          <Check size={14} />
+          <span>{toast}</span>
+        </div>
+      )}
+
+      {/* Center Stage + Optional EXIF & Tag Inspector */}
       <div className="lightbox__body">
         <div
           className="lightbox__stage"
@@ -346,12 +639,12 @@ export function Lightbox({
           )}
         </div>
 
-        {/* Apple Photos EXIF Inspector */}
+        {/* Apple Photos Inspector (Tags, People Cover, EXIF, Location) */}
         {showInfo && (
           <aside className="lightbox__inspector">
             <div className="sheet-grabber sheet-grabber--dark" aria-hidden="true" />
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <h3 style={{ color: "#ffffff", fontSize: 16 }}>照片信息</h3>
+              <h3 style={{ color: "#ffffff", fontSize: 16 }}>照片信息与标签</h3>
               <button
                 type="button"
                 className="lb-btn"
@@ -366,10 +659,177 @@ export function Lightbox({
               <div style={{ color: "rgba(255,255,255,0.6)", fontSize: 13 }}>正在加载照片信息...</div>
             ) : (
               <>
+                {/* Editable Tags Card (placed at top for instant correction while viewing!) */}
+                <div className="inspector-card">
+                  <div
+                    className="inspector-card__title"
+                    style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}
+                  >
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <Tag size={12} /> 标签（点击 × 删除，点击封面图标设为标签封面）
+                    </span>
+                  </div>
+
+                  {photoTags.length === 0 ? (
+                    <div style={{ fontSize: 12.5, color: "rgba(255,255,255,0.48)", marginBottom: 8 }}>
+                      暂无标签，在下方添加
+                    </div>
+                  ) : (
+                    <div className="exif-pills" style={{ marginTop: 4, marginBottom: 10 }}>
+                      {photoTags.map((t) => {
+                        const cleanName = t.name.replace(/^#/, "");
+                        const coverKey = `tags:${t.name}`;
+                        return (
+                          <span key={t.id} className="lb-tag-pill">
+                            <span>{cleanName}</span>
+                            <button
+                              type="button"
+                              className="lb-tag-pill__action"
+                              title={`将当前照片设为「${cleanName}」标签封面`}
+                              disabled={coverBusyKey !== null}
+                              onClick={() =>
+                                void handleSetAsCover({
+                                  backend: "tags",
+                                  name: t.name,
+                                  label: cleanName,
+                                })
+                              }
+                            >
+                              {coverBusyKey === coverKey ? (
+                                <Loader2 size={11} className="spin" />
+                              ) : (
+                                <ImageIcon size={11} />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              className="lb-tag-pill__remove"
+                              title={`移除标签「${cleanName}」`}
+                              disabled={tagBusyId !== null}
+                              onClick={() => void handleRemoveTag(t)}
+                            >
+                              <X size={11} />
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Quick Add / Create Tag Input */}
+                  <div className="lb-tag-input-wrap">
+                    <input
+                      ref={tagInputRef}
+                      className="lb-tag-input"
+                      placeholder="输入标签名添加或新建..."
+                      value={tagInput}
+                      onChange={(e) => setTagInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && tagInput.trim()) {
+                          e.preventDefault();
+                          const exact = tagSuggestions.find(
+                            (s) => s.name.toLowerCase() === tagInput.trim().toLowerCase(),
+                          );
+                          if (exact) void handleAddTag({ id: exact.id, name: exact.name });
+                          else if (!exactTagExists) void handleCreateAndAddTag();
+                          else if (tagSuggestions[0]) {
+                            void handleAddTag({
+                              id: tagSuggestions[0].id,
+                              name: tagSuggestions[0].name,
+                            });
+                          }
+                        }
+                      }}
+                    />
+                  </div>
+
+                  {/* Suggestions / Create New */}
+                  {(tagInput.trim() || tagSuggestions.length > 0) && (
+                    <div className="lb-tag-suggestions">
+                      {tagInput.trim() && !exactTagExists && (
+                        <button
+                          type="button"
+                          className="lb-tag-suggest lb-tag-suggest--create"
+                          disabled={tagBusyId !== null}
+                          onClick={() => void handleCreateAndAddTag()}
+                        >
+                          {tagBusyId === "new" ? (
+                            <Loader2 size={11} className="spin" />
+                          ) : (
+                            <Plus size={11} />
+                          )}
+                          <span>新建「{tagInput.trim()}」</span>
+                        </button>
+                      )}
+                      {tagSuggestions.slice(0, 8).map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          className="lb-tag-suggest"
+                          disabled={tagBusyId !== null}
+                          onClick={() => void handleAddTag({ id: s.id, name: s.name })}
+                        >
+                          <Plus size={11} />
+                          <span>{s.name.replace(/^#/, "")}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Recognized People (with 1-tap Set Person Cover!) */}
+                {info?.recognize && info.recognize.length > 0 && (
+                  <div className="inspector-card">
+                    <div
+                      className="inspector-card__title"
+                      style={{ display: "flex", alignItems: "center", gap: 6 }}
+                    >
+                      <Users size={12} /> 画面中的人物（可设为人物封面）
+                    </div>
+                    <div className="exif-pills" style={{ marginTop: 4 }}>
+                      {info.recognize.map((person) => {
+                        const label = person.name || "未命名人物";
+                        const clusterName = `${person.user_id}/${person.id}`;
+                        const coverKey = `recognize:${clusterName}`;
+                        return (
+                          <button
+                            key={person.id}
+                            type="button"
+                            className="lb-person-cover-btn"
+                            disabled={coverBusyKey !== null}
+                            title={`将当前照片设为「${label}」的人物封面`}
+                            onClick={() =>
+                              void handleSetAsCover({
+                                backend: "recognize",
+                                name: clusterName,
+                                label,
+                              })
+                            }
+                          >
+                            <span>{label}</span>
+                            <span className="lb-person-cover-btn__tag">
+                              {coverBusyKey === coverKey ? (
+                                <Loader2 size={11} className="spin" />
+                              ) : (
+                                <>
+                                  <ImageIcon size={11} /> 设为封面
+                                </>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {/* Camera & Lens Card */}
                 {(cameraLabel || aperture || exposure || focal || iso) && (
                   <div className="inspector-card">
-                    <div className="inspector-card__title" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <div
+                      className="inspector-card__title"
+                      style={{ display: "flex", alignItems: "center", gap: 6 }}
+                    >
                       <Camera size={12} /> 拍摄设备
                     </div>
                     <div style={{ fontSize: 14, fontWeight: 600, color: "#fff" }}>
@@ -392,7 +852,10 @@ export function Lightbox({
                 {/* Location + Mini AMap */}
                 {(hasGps || info?.address) && (
                   <div className="inspector-card">
-                    <div className="inspector-card__title" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <div
+                      className="inspector-card__title"
+                      style={{ display: "flex", alignItems: "center", gap: 6 }}
+                    >
                       <MapPin size={12} /> 拍摄地点
                     </div>
                     {info?.address && (
@@ -448,20 +911,6 @@ export function Lightbox({
                     <span className="exif-row__v">{info?.mimetype ?? photo.mimetype}</span>
                   </div>
                 </div>
-
-                {/* Tags */}
-                {info?.tags && info.tags.length > 0 && (
-                  <div className="inspector-card">
-                    <div className="inspector-card__title">标签</div>
-                    <div className="exif-pills">
-                      {info.tags.map((t) => (
-                        <span key={t.id} className="exif-pill">
-                          {t.name.replace(/^#/, "")}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
               </>
             )}
           </aside>
@@ -478,9 +927,61 @@ export function Lightbox({
               className={`strip-thumb ${realIndex === index ? "is-active" : ""}`}
               onClick={() => onChangeIndex(realIndex)}
             >
-              <img src={thumbUrl(item.fileid, item.etag, 120, true)} alt="" loading="lazy" />
+              <img src={thumbUrl(item.fileid, item.etag, 256, true)} alt="" loading="lazy" />
             </button>
           ))}
+        </div>
+      )}
+
+      {/* Delete Photo Confirmation Modal */}
+      {confirmDeleteOpen && (
+        <div
+          className="sheet-backdrop"
+          style={{ zIndex: 1100 }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="确认删除"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deletingPhoto) setConfirmDeleteOpen(false);
+          }}
+        >
+          <div className="ios-sheet">
+            <div className="ios-sheet__header">
+              <span className="ios-sheet__title">
+                {photo.isvideo ? "删除这段视频？" : "删除这张照片？"}
+              </span>
+              <button
+                type="button"
+                className="ios-sheet__done"
+                disabled={deletingPhoto}
+                onClick={() => setConfirmDeleteOpen(false)}
+              >
+                取消
+              </button>
+            </div>
+            <div className="ios-sheet__body">
+              <p style={{ fontSize: 14, color: "var(--ink-2)", lineHeight: 1.55 }}>
+                将移入 Nextcloud 回收站，如需找回可随时在 Nextcloud 回收站中恢复。
+              </p>
+              <button
+                type="button"
+                className="apple-btn-primary apple-btn-danger"
+                style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6 }}
+                disabled={deletingPhoto}
+                onClick={() => void handleConfirmDeletePhoto()}
+              >
+                {deletingPhoto ? (
+                  <>
+                    <Loader2 size={15} className="spin" /> 正在删除...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 size={15} /> 移入回收站
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

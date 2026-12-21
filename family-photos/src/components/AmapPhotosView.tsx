@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import L from "leaflet";
+import "leaflet/dist/leaflet.css";
 import { Compass, MapPin, X, ZoomIn } from "lucide-react";
 import {
   fetchDays,
@@ -493,7 +494,7 @@ export function AmapPhotosView({
                     onClick={() => onOpenPhoto(drawerPhotos, idx)}
                   >
                     <img
-                      src={thumbUrl(photo.fileid, photo.etag, 300, true)}
+                      src={thumbUrl(photo.fileid, photo.etag, 256, true)}
                       alt={photo.basename}
                       loading="lazy"
                       onError={(e) => {

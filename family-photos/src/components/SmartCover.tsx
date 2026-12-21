@@ -49,6 +49,12 @@ function persistCache() {
   }
 }
 
+export function clearSmartCoverCache(backend: CoverBackend, clusterKey: string): void {
+  const cacheId = `${backend}:${clusterKey}`;
+  memoryCache.delete(cacheId);
+  persistCache();
+}
+
 /**
  * Resolve a guaranteed non-video photo cover for a cluster whose default cover
  * is missing or fails (e.g. Nextcloud without ffmpeg picking an .mp4 cover).
@@ -70,6 +76,19 @@ async function resolvePhotoCover(
       if (!days.length) {
         memoryCache.set(cacheKey, "none");
         return null;
+      }
+
+      // Check preloaded day.detail first (0 extra requests!)
+      for (const d of days) {
+        if (Array.isArray(d.detail)) {
+          const stillPhoto = d.detail.find((item) => !item.isvideo);
+          if (stillPhoto) {
+            const found: CachedCover = { fileid: stillPhoto.fileid, etag: stillPhoto.etag };
+            memoryCache.set(cacheKey, found);
+            persistCache();
+            return found;
+          }
+        }
       }
 
       // Inspect up to 15 days in batches of 5 to find the first still photo (!isvideo)
@@ -104,9 +123,11 @@ interface SmartCoverProps {
   backend: CoverBackend;
   /** Unique cluster key for caching & fallback cluster preview API */
   clusterKey: string;
-  /** Known cover fileid from Memories clusters API (may be null) */
+  /** Known cover fileid (or face detection id for recognize) from Memories clusters API */
   coverId?: number | null;
   coverEtag?: string | null;
+  /** Optional version counter to force-refresh after manual cover update */
+  cacheBust?: number;
   /** Filter used to find a non-video fallback photo if primary cover fails/missing */
   fallbackFilter: TimelineFilter;
   alt: string;
@@ -118,16 +139,17 @@ export function SmartCover({
   clusterKey,
   coverId,
   coverEtag,
+  cacheBust,
   fallbackFilter,
   alt,
-  size = 520,
+  size = 256,
 }: SmartCoverProps) {
   const cacheId = `${backend}:${clusterKey}`;
   const cached = memoryCache.get(cacheId);
 
   const primarySrc =
     backend === "recognize"
-      ? clusterPreviewUrl("recognize", clusterKey, coverEtag)
+      ? clusterPreviewUrl("recognize", clusterKey, coverEtag, coverId, cacheBust)
       : coverId
         ? thumbUrl(coverId, coverEtag, size, true)
         : cached && cached !== "none"

@@ -1,20 +1,27 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { Check, Image as ImageIcon, Users } from "lucide-react";
 import {
+  clusterPreviewUrl,
   fetchDays,
   fetchPeople,
   fetchPhotosForDays,
   fetchPlaces,
   thumbUrl,
 } from "../lib/api";
+import { getCoverVersion } from "../lib/cache";
 import { dayIdToYmd, formatCount } from "../lib/format";
+import { useLongPress } from "../lib/useLongPress";
 import type {
+  CoverTarget,
   DayBucket,
   PersonCluster,
   PhotoItem,
   PlaceCluster,
 } from "../types";
+import { ContextActionMenu, type ContextMenuItem } from "./ContextActionMenu";
+import { CoverPickerSheet } from "./CoverPickerSheet";
 import { IosNavBar } from "./IosNavBar";
-import { SmartCover } from "./SmartCover";
+import { clearSmartCoverCache, SmartCover } from "./SmartCover";
 
 interface ExploreViewProps {
   onOpenPhoto: (photos: PhotoItem[], index: number) => void;
@@ -33,6 +40,54 @@ interface MemoryStory {
   photos: PhotoItem[];
 }
 
+const ExplorePersonTile = memo(function ExplorePersonTile({
+  person,
+  refreshTick,
+  onSelect,
+  onLongPress,
+}: {
+  person: PersonCluster;
+  refreshTick: number;
+  onSelect: (person: PersonCluster) => void;
+  onLongPress: (person: PersonCluster) => void;
+}) {
+  const clusterKey = `${person.user_id}/${person.id}`;
+  const displayName = person.name || "未命名";
+  const handleLp = useCallback(() => onLongPress(person), [onLongPress, person]);
+  const lp = useLongPress({ onLongPress: handleLp });
+
+  return (
+    <button
+      type="button"
+      className="person-item"
+      onTouchStart={lp.onTouchStart}
+      onTouchMove={lp.onTouchMove}
+      onTouchEnd={lp.onTouchEnd}
+      onTouchCancel={lp.onTouchCancel}
+      onContextMenu={lp.onContextMenu}
+      onClick={() => {
+        if (lp.consumeLongPressClick()) return;
+        onSelect(person);
+      }}
+    >
+      <div className="person-item__avatar">
+        <SmartCover
+          backend="recognize"
+          clusterKey={clusterKey}
+          coverId={person.cover}
+          coverEtag={person.cover_etag}
+          cacheBust={getCoverVersion("recognize", clusterKey) + refreshTick}
+          fallbackFilter={{ recognize: clusterKey }}
+          alt={displayName}
+          size={256}
+        />
+      </div>
+      <div className="person-item__name">{displayName}</div>
+      <div className="person-item__count tnum">{formatCount(person.count)} 张</div>
+    </button>
+  );
+});
+
 export function ExploreView({
   onOpenPhoto,
   onOpenPlace,
@@ -45,6 +100,17 @@ export function ExploreView({
   const [people, setPeople] = useState<PersonCluster[]>([]);
   const [stories, setStories] = useState<MemoryStory[]>([]);
   const [loading, setLoading] = useState(true);
+  const [contextPerson, setContextPerson] = useState<PersonCluster | null>(null);
+  const [coverPicker, setCoverPicker] = useState<CoverTarget | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((prev) => (prev === msg ? null : prev));
+    }, 2400);
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -174,6 +240,31 @@ export function ExploreView({
     return { totalMedia, span };
   }, [days]);
 
+  const personContextItems = useMemo<ContextMenuItem[]>(() => {
+    if (!contextPerson) return [];
+    const clusterKey = `${contextPerson.user_id}/${contextPerson.id}`;
+    const displayName = contextPerson.name || "未命名";
+    return [
+      {
+        id: "open-person",
+        label: "查看全部照片",
+        icon: <Users size={17} />,
+        onSelect: () => onOpenPerson(contextPerson),
+      },
+      {
+        id: "set-person-cover",
+        label: "更换人物封面",
+        icon: <ImageIcon size={17} />,
+        onSelect: () =>
+          setCoverPicker({
+            backend: "recognize",
+            name: clusterKey,
+            label: displayName,
+          }),
+      },
+    ];
+  }, [contextPerson, onOpenPerson]);
+
   const heroStory = stories[0] ?? null;
   const moreStories = stories.slice(1);
 
@@ -291,29 +382,56 @@ export function ExploreView({
           </div>
           <div className="people-grid">
             {people.slice(0, 10).map((person) => (
-              <button
+              <ExplorePersonTile
                 key={person.id}
-                type="button"
-                className="person-item"
-                onClick={() => onOpenPerson(person)}
-              >
-                <div className="person-item__avatar">
-                  <SmartCover
-                    backend="recognize"
-                    clusterKey={`${person.user_id}/${person.id}`}
-                    coverEtag={person.cover_etag}
-                    fallbackFilter={{ recognize: `${person.user_id}/${person.id}` }}
-                    alt={person.name || "未命名人物"}
-                    size={260}
-                  />
-                </div>
-                <div className="person-item__name">{person.name || "未命名"}</div>
-                <div className="person-item__count tnum">{formatCount(person.count)} 张</div>
-              </button>
+                person={person}
+                refreshTick={refreshTick}
+                onSelect={onOpenPerson}
+                onLongPress={setContextPerson}
+              />
             ))}
           </div>
         </section>
       )}
+
+      {toast && (
+        <div className="floating-toast" role="status">
+          <Check size={14} />
+          <span>{toast}</span>
+        </div>
+      )}
+
+      <ContextActionMenu
+        open={contextPerson !== null}
+        title={contextPerson?.name || "未命名人物"}
+        subtitle={contextPerson ? `${formatCount(contextPerson.count)} 张照片` : undefined}
+        previewUrl={
+          contextPerson
+            ? clusterPreviewUrl(
+                "recognize",
+                `${contextPerson.user_id}/${contextPerson.id}`,
+                contextPerson.cover_etag,
+                contextPerson.cover,
+                getCoverVersion("recognize", `${contextPerson.user_id}/${contextPerson.id}`) +
+                  refreshTick,
+              )
+            : null
+        }
+        previewRound
+        items={personContextItems}
+        onClose={() => setContextPerson(null)}
+      />
+
+      <CoverPickerSheet
+        target={coverPicker}
+        onClose={() => setCoverPicker(null)}
+        onUpdated={({ target }) => {
+          clearSmartCoverCache("recognize", target.name);
+          setRefreshTick((t) => t + 1);
+          void fetchPeople().then(setPeople).catch(() => undefined);
+          showToast(`已更新「${target.label}」的封面`);
+        }}
+      />
 
       {/* Quiet bottom memory summary */}
       {footerMeta.totalMedia > 0 && (
