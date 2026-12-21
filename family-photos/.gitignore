@@ -1,0 +1,18 @@
+# 依赖与构建产物
+node_modules/
+dist/
+*.tsbuildinfo
+
+# 本地配置、密钥与运行态数据
+.env
+.env.local
+.env.*.local
+!.env.example
+certs/
+.sessions.json
+*.pem
+*.key
+
+# 日志与系统文件
+*.log
+.DS_Store
