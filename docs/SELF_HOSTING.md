@@ -22,7 +22,9 @@
 
 本地离线 AI 打标（可选）
   InsightFace buffalo_l（人脸检测/比对） + Qwen3-VL 4B（画面分类）
+  Apple Vision OCR（macOS 仅，本地文字提取与搜索）
   读取照片文件与 Nextcloud 数据库 ──写入──▶ Nextcloud SystemTags 标签
+  本地 OCR 索引 ──读取──▶ 相册前端「搜索照片中的文字」
 ```
 
 核心原则：
@@ -349,6 +351,24 @@ PY
    - 仅高置信度结果写回标签，便于后续在相册里筛选整理；
    - 使用 Ollama 的 JSON Schema 输出，单张耗时约数秒，可后台挂机、断点续跑；
    - 建议先小批量试跑（`--limit 100`），确认效果再全量。
+
+5. **本地 OCR 文字索引（macOS 仅，离线 Apple Vision，增量）**：
+   - 系统要求 macOS，使用 Apple Vision 框架完全离线提取照片文字。
+   - 默认**跳过含人脸的照片**（通过 Nextcloud Recognize `oc_recognize_face_detections` 表过滤），只对无人脸照片进行 OCR。
+   - 命令示例：
+     ```bash
+     # 增量索引（只处理新增照片，跳过已索引与含人脸照片）
+     python3 /Users/changzhenan/.t3/projects/project/ai-tagger/ocr_index.py
+     
+     # 小批量试跑（前 N 张）
+     python3 /Users/changzhenan/.t3/projects/project/ai-tagger/ocr_index.py --limit 100
+     
+     # 全量重扫（强制重新 OCR 全部照片）
+     python3 /Users/changzhenan/.t3/projects/project/ai-tagger/ocr_index.py --force
+     ```
+   - 索引库默认写入 `family-photos/data/ocr_index.db`（已加入 `.gitignore`），相册前端即可通过 `/api/ocr/search` 查询。
+   - 原始照片只读，从不修改或删除。
+   - 文字搜索结果会在相册库头部的「搜索照片中的文字」入口使用，支持关键词 AND 匹配，片段高亮展示并可打开原图。
 
 数据库读取说明：脚本通过 `docker exec nextcloud-app env` 读取 `MYSQL_PASSWORD`，再 `docker exec nextcloud-db mariadb ...` 执行 SQL，因此不需要在脚本中硬编码数据库密码。
 
