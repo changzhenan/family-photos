@@ -4,17 +4,26 @@ import type {
   BatchTagUpdateResult,
   BootstrapResponse,
   DayBucket,
+  DuplicateGroup,
+  DuplicatesStatus,
+  ExcludedIdsResponse,
   MapCluster,
+  OcrSearchResponse,
+  OcrStatus,
   PersonCluster,
   PhotoInfo,
   PhotoItem,
   PhotoPersonRef,
   PhotoTag,
   PlaceCluster,
+  PlaceInsight,
   SessionState,
+  ShareLinkResult,
   SystemTagItem,
   TagCluster,
   TimelineFilter,
+  TrashPhotoItem,
+  TripInsight,
 } from "../types";
 
 export class ApiError extends Error {
@@ -233,6 +242,21 @@ export function fetchMapClusters(
   });
 }
 
+/* ---------------- OCR Text Search ---------------- */
+
+export function fetchOcrStatus(signal?: AbortSignal): Promise<OcrStatus> {
+  return fetchJson<OcrStatus>("/api/ocr/status", { signal });
+}
+
+export function searchOcr(
+  query: string,
+  signal?: AbortSignal,
+  limit = 120,
+): Promise<OcrSearchResponse> {
+  const qs = new URLSearchParams({ q: query, limit: String(limit) });
+  return fetchJson<OcrSearchResponse>(`/api/ocr/search?${qs.toString()}`, { signal });
+}
+
 /* ---------------- Tag, Cover & Photo Management APIs ---------------- */
 
 export function fetchAllSystemTags(signal?: AbortSignal): Promise<SystemTagItem[]> {
@@ -324,4 +348,107 @@ export function batchDeletePhotos(fileids: number[]): Promise<BatchTagUpdateResu
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ fileids }),
   });
+}
+
+/* ---------------- Apple Photos Feature APIs ---------------- */
+
+export function setPhotoFavorite(
+  fileid: number,
+  favorite: boolean,
+): Promise<{ ok: boolean; fileid: number; favorite: boolean }> {
+  return fetchJson(`/api/manage/photos/${fileid}/favorite`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ favorite }),
+  });
+}
+
+export function batchSetPhotoFavorite(
+  fileids: number[],
+  favorite: boolean,
+): Promise<BatchTagUpdateResult & { favorite: boolean }> {
+  return fetchJson("/api/manage/photos/favorite/batch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fileids, favorite }),
+  });
+}
+
+export function setPhotosHidden(
+  fileids: number[],
+  hidden: boolean,
+): Promise<BatchTagUpdateResult & { hidden: boolean; tagId: number }> {
+  return fetchJson("/api/manage/photos/hidden", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fileids, hidden }),
+  });
+}
+
+export function fetchExcludedIds(signal?: AbortSignal): Promise<ExcludedIdsResponse> {
+  return fetchJson<ExcludedIdsResponse>("/api/manage/excluded-ids", { signal });
+}
+
+export function createShareLink(fileid: number, expireDays = 30): Promise<ShareLinkResult> {
+  return fetchJson<ShareLinkResult>("/api/manage/share", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fileid, expireDays }),
+  });
+}
+
+export function fetchTrashItems(
+  signal?: AbortSignal,
+): Promise<{ items: TrashPhotoItem[]; total: number }> {
+  return fetchJson("/api/manage/trash", { signal });
+}
+
+export function restoreTrashItems(
+  hrefs: string[],
+): Promise<{ ok: boolean; succeeded: string[]; failed: Array<{ href: string; error: string }> }> {
+  return fetchJson("/api/manage/trash/restore", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hrefs }),
+  });
+}
+
+export function trashPreviewUrl(href: string): string {
+  return `/api/manage/trash/preview?href=${encodeURIComponent(href)}`;
+}
+
+export function fetchRecentlyAdded(
+  limit = 150,
+  signal?: AbortSignal,
+): Promise<{ items: PhotoItem[]; total: number }> {
+  return fetchJson(`/api/recent-added?limit=${limit}`, { signal });
+}
+
+export function fetchPlaceInsights(
+  signal?: AbortSignal,
+): Promise<{ places: PlaceInsight[] }> {
+  return fetchJson("/api/insights/places", { signal });
+}
+
+export function fetchSinglePlaceInsight(
+  osmId: number | string,
+  signal?: AbortSignal,
+): Promise<PlaceInsight> {
+  return fetchJson(`/api/insights/place/${encodeURIComponent(String(osmId))}`, { signal });
+}
+
+export function fetchTrips(signal?: AbortSignal): Promise<{ trips: TripInsight[] }> {
+  return fetchJson("/api/insights/trips", { signal });
+}
+
+export function fetchDuplicatesStatus(signal?: AbortSignal): Promise<DuplicatesStatus> {
+  return fetchJson<DuplicatesStatus>("/api/duplicates/status", { signal });
+}
+
+export function fetchDuplicateGroups(
+  kind: "all" | "exact" | "similar" = "all",
+  limit = 60,
+  signal?: AbortSignal,
+): Promise<{ available: boolean; reason?: string; groups: DuplicateGroup[] }> {
+  return fetchJson(`/api/duplicates/groups?kind=${kind}&limit=${limit}`, { signal });
 }

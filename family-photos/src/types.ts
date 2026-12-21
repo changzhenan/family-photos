@@ -187,14 +187,152 @@ export interface TimelineFilter {
   mapbounds?: string;
 }
 
-export type AppTab = "library" | "map" | "explore" | "people" | "tags";
+export type AppTab = "library" | "map" | "explore" | "people" | "tags" | "search" | "utilities";
 
-export type MediaFilter = "all" | "fav" | "vid";
+export type MediaFilter = "all" | "fav" | "vid" | "recent";
+
+export type UtilitySection = "hub" | "duplicates" | "trash" | "hidden";
+
+export interface PlaceVisit {
+  id: string;
+  startDayId: number;
+  endDayId: number;
+  daysCount: number;
+  photoCount: number;
+  dayIds: number[];
+}
+
+export interface PlaceInsight extends PlaceCluster {
+  totalDays: number;
+  visitCount: number;
+  lastVisitDayId: number | null;
+  firstVisitDayId: number | null;
+  visits: PlaceVisit[];
+}
+
+export interface TripInsight {
+  id: string;
+  osm_id: number;
+  placeName: string;
+  startDayId: number;
+  endDayId: number;
+  daysCount: number;
+  photoCount: number;
+  dayIds: number[];
+  cover?: number | null;
+  cover_etag?: string | null;
+}
+
+export interface TrashPhotoItem {
+  href: string;
+  fileid: number;
+  filename: string;
+  originalLocation: string;
+  deletionTime: number;
+  size: number;
+  mimetype: string;
+  isVideo: boolean;
+}
+
+export interface DuplicatePhotoItem {
+  fileid: number;
+  basename: string;
+  relPath: string;
+  datetaken: string;
+  epoch: number;
+  w: number;
+  h: number;
+  size: number;
+  etag: string;
+  isBest: boolean;
+}
+
+export interface DuplicateGroup {
+  groupId: string;
+  kind: "exact" | "similar" | string;
+  itemCount: number;
+  reclaimableBytes: number;
+  bestFileId: number;
+  avgDistance: number;
+  items: DuplicatePhotoItem[];
+}
+
+export interface DuplicatesStatus {
+  available: boolean;
+  reason?: string;
+  error?: string;
+  scanned: number;
+  exactGroups: number;
+  similarGroups: number;
+  totalGroups: number;
+  reclaimableBytes: number;
+  lastUpdated: string | null;
+}
+
+export interface ShareLinkResult {
+  ok: boolean;
+  url: string;
+  token: string;
+  expireDate: string;
+  filename: string;
+}
+
+export interface ExcludedIdsResponse {
+  hiddenTagName: string;
+  hiddenIds: number[];
+  clutterIds: number[];
+  clutterTags: string[];
+}
+
+export interface PinnedCollectionItem {
+  id: string;
+  kind: "person" | "place" | "tag" | "utility";
+  key: string;
+  label: string;
+  subtitle?: string;
+  cover?: number | null;
+  coverEtag?: string | null;
+}
 
 export interface DrilldownState {
   title: string;
   subtitle?: string;
   filter: TimelineFilter;
+  /** Optional explicit dayid subset (e.g. for a specific Trip or Place Check-in visit) */
+  dayIds?: number[];
+  /** Optional place osm_id so TimelineView can show Check-in count & visit pills */
+  placeOsmId?: number;
 }
 
 export type GridDensity = "comfortable" | "compact" | "justified";
+
+export interface OcrSearchResultItem {
+  fileid: number;
+  basename: string;
+  datetaken: string;
+  epoch: number;
+  w: number;
+  h: number;
+  etag: string | null;
+  text: string;
+  snippet: string;
+}
+
+export interface OcrSearchResponse {
+  query: string;
+  terms?: string[];
+  total: number;
+  limit: number;
+  available: boolean;
+  reason?: string;
+  results: OcrSearchResultItem[];
+}
+
+export interface OcrStatus {
+  available: boolean;
+  reason?: string;
+  error?: string;
+  indexed: number;
+  withText: number;
+  lastUpdated: string | null;
+}

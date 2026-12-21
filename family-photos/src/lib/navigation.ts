@@ -1,9 +1,20 @@
-import type { AppTab, DrilldownState, GridDensity, MediaFilter, TimelineFilter } from "../types";
+import type {
+  AppTab,
+  DrilldownState,
+  GridDensity,
+  MediaFilter,
+  TimelineFilter,
+  UtilitySection,
+} from "../types";
 
 export interface NavRouteState {
   tab: AppTab;
   mediaFilter: MediaFilter;
   drilldown: DrilldownState | null;
+  /** OCR/Unified search query, only meaningful when tab === "search" */
+  searchQuery?: string;
+  /** Utilities sub-view when tab === "utilities" */
+  utilitySection?: UtilitySection;
 }
 
 export type MapStyleMode = "standard" | "satellite";
@@ -14,8 +25,17 @@ export interface SavedMapView {
   zoom: number;
 }
 
-const VALID_TABS: readonly AppTab[] = ["library", "map", "explore", "people", "tags"];
-const VALID_MEDIA: readonly MediaFilter[] = ["all", "fav", "vid"];
+const VALID_TABS: readonly AppTab[] = [
+  "library",
+  "map",
+  "explore",
+  "people",
+  "tags",
+  "search",
+  "utilities",
+];
+const VALID_MEDIA: readonly MediaFilter[] = ["all", "fav", "vid", "recent"];
+const VALID_UTILITY_SECTIONS: readonly UtilitySection[] = ["hub", "duplicates", "trash", "hidden"];
 const VALID_DENSITIES: readonly GridDensity[] = ["comfortable", "compact", "justified"];
 const DRILL_KEYS = ["places", "recognize", "tags", "albums"] as const;
 type DrillKey = (typeof DRILL_KEYS)[number];
@@ -45,6 +65,10 @@ function isAppTab(v: unknown): v is AppTab {
 
 function isMediaFilter(v: unknown): v is MediaFilter {
   return typeof v === "string" && (VALID_MEDIA as readonly string[]).includes(v);
+}
+
+function isUtilitySection(v: unknown): v is UtilitySection {
+  return typeof v === "string" && (VALID_UTILITY_SECTIONS as readonly string[]).includes(v);
 }
 
 function isDrillKey(v: unknown): v is DrillKey {
@@ -113,12 +137,34 @@ export function parseRouteFromSearch(search: string): NavRouteState | null {
     }
   }
 
-  return { tab, mediaFilter, drilldown };
+  const searchQuery = tab === "search" ? params.get("q") || "" : undefined;
+  const utilParam = params.get("util");
+  const utilitySection: UtilitySection | undefined =
+    tab === "utilities" ? (isUtilitySection(utilParam) ? utilParam : "hub") : undefined;
+  return {
+    tab,
+    mediaFilter,
+    drilldown,
+    ...(searchQuery !== undefined ? { searchQuery } : {}),
+    ...(utilitySection !== undefined ? { utilitySection } : {}),
+  };
 }
 
 export function buildRouteUrl(route: NavRouteState): string {
   const params = new URLSearchParams();
   params.set("tab", route.tab);
+
+  if (route.tab === "search") {
+    if (route.searchQuery) params.set("q", route.searchQuery);
+    return `/?${params.toString()}`;
+  }
+
+  if (route.tab === "utilities") {
+    if (route.utilitySection && route.utilitySection !== "hub") {
+      params.set("util", route.utilitySection);
+    }
+    return `/?${params.toString()}`;
+  }
 
   if (route.drilldown) {
     const primary = extractPrimaryDrill(route.drilldown.filter);
@@ -143,6 +189,8 @@ export function buildRouteUrl(route: NavRouteState): string {
 
 export function routesEqual(a: NavRouteState, b: NavRouteState): boolean {
   if (a.tab !== b.tab || a.mediaFilter !== b.mediaFilter) return false;
+  if ((a.searchQuery ?? "") !== (b.searchQuery ?? "")) return false;
+  if ((a.utilitySection ?? "") !== (b.utilitySection ?? "")) return false;
   if (!a.drilldown && !b.drilldown) return true;
   if (!a.drilldown || !b.drilldown) return false;
   return (
@@ -164,7 +212,14 @@ export function loadSavedRoute(): NavRouteState | null {
       ? parsed.mediaFilter
       : "all";
     const drilldown = sanitizeDrilldown(parsed.drilldown);
-    return { tab, mediaFilter, drilldown };
+    const searchQuery =
+      tab === "search" && typeof parsed.searchQuery === "string" ? parsed.searchQuery : undefined;
+    return {
+      tab,
+      mediaFilter,
+      drilldown,
+      ...(searchQuery !== undefined ? { searchQuery } : {}),
+    };
   } catch {
     return null;
   }
@@ -304,13 +359,25 @@ export function getDocumentTitle(route: NavRouteState): string {
       return "地图 · 家庭相册";
     case "explore":
       return "精选 · 家庭相册";
+    case "search": {
+      const q = (route.searchQuery || "").trim();
+      if (!q) return "搜索 · 家庭相册";
+      const short = q.length > 20 ? `${q.slice(0, 20)}…` : q;
+      return `搜索「${short}」 · 家庭相册`;
+    }
     case "people":
     case "tags":
       return "发现 · 家庭相册";
+    case "utilities":
+      if (route.utilitySection === "duplicates") return "重复项目 · 家庭相册";
+      if (route.utilitySection === "trash") return "最近删除 · 家庭相册";
+      if (route.utilitySection === "hidden") return "已隐藏 · 家庭相册";
+      return "实用工具 · 家庭相册";
     case "library":
     default:
       if (route.mediaFilter === "fav") return "个人收藏 · 家庭相册";
       if (route.mediaFilter === "vid") return "视频 · 家庭相册";
+      if (route.mediaFilter === "recent") return "最近添加 · 家庭相册";
       return "家庭相册";
   }
 }

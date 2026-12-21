@@ -33,6 +33,7 @@
 - **时间线**：按日分桶、可视区域懒加载、年份快跳与拖动条、那年今日、日期/地点筛选。
 - **照片地图**：Leaflet + 高德中文路网/卫星瓦片，内置 WGS-84 ↔ GCJ-02 坐标纠偏，图片聚合气泡与侧边抽屉浏览。
 - **精选回忆 / 地点 / 人物 / 标签**：对接 Memories 的 albums / places / recognize / tags 聚类数据。
+- **照片文字搜索（本地 OCR）**：图库顶部提供文字搜索入口，检索本地索引中的画面文字（票据、证件号、车牌、招牌、截图等），结果高亮命中的 OCR 片段并可直接打开原图；OCR 完全离线运行（macOS Apple Vision），不修改原图，并自动跳过含人脸的照片。
 - **受控代理与轻量整理**：浏览接口仅放行 `GET` / `HEAD` 白名单；管理能力限定在独立的 `/api/manage/*` 接口，支持单张/批量增删照片标签、标签重命名/删除、手动设置人物与标签封面，以及将照片安全移入 Nextcloud 回收站（上传、共享等完整管理操作仍可前往原 Nextcloud 处理）。
 - **移动端长按交互**：遵循 iOS Photos 交互习惯，长按照片（桌面端右键）可直接编辑标签、设为封面、多选或删除；长按人物头像或标签卡片可更换封面、重命名或删除标签。
 - **首屏与缩略图加速**：合并 `/api/bootstrap` 启动请求、复用 `/api/days` 首屏预加载数据、路由级代码分包，并在服务端透明合并 Memories `multipreview` 缩略图批请求与内存 LRU 缓存。
@@ -84,6 +85,7 @@ family-photos/server/index.mjs
 
 - 前端只请求同源 `/api/*`，不直接接触 Nextcloud 地址与密码。
 - `/api/nc/*` 仅允许 `GET` / `HEAD` 并限定在白名单路径前缀：`/apps/memories/api/days`、`clusters/`、`map/`、`image/preview/`、`image/info/`、`stream/`、`video/livephoto/`、`folders/sub`、`config`、`/ocs/v2.php/cloud/user`、`/avatar/`；包含 `..` 的路径会被直接拒绝。
+- `/api/ocr/status` 与 `/api/ocr/search` 仅只读查询本地 OCR SQLite 索引（需要登录），不访问网络、不修改任何文件。
 - `/api/manage/*` 提供鉴权后的受控写操作（标签增删改与批量打标、人物/标签封面设置、照片移入 Nextcloud 回收站），均通过 Nextcloud 原生 Memories / SystemTags 接口执行并沿用当前登录用户的权限校验。
 - 代理层对 `<=512px` 缩略图自动启用微批 `multipreview` 合并与 80 MB 内存 LRU 缓存，并对 `/api/bootstrap` 等 JSON 响应启用 Brotli/Gzip 压缩。
 - 开发模式下由 Vite 插件复用同一套 `handleApiRequest`，行为与生产一致。
@@ -133,6 +135,7 @@ npm run dev:lan    # 带热更新，局域网可访问（0.0.0.0:5180）
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `NC_URL` | `http://127.0.0.1:8080` | 服务端访问 Nextcloud 的地址，不暴露给浏览器 |
+| `OCR_DB_PATH` | `family-photos/data/ocr_index.db` | 可选，本地 OCR 搜索索引路径（由 `ai-tagger/ocr_index.py` 生成，已加入 `.gitignore`） |
 | `NC_ADMIN_URL` | `http://localhost:8080/apps/memories` | 可选，服务端 `/api/auth/session` 返回的 Nextcloud 管理地址（供自定义扩展使用） |
 | `NC_USERNAME` / `NC_PASSWORD` | 空 | 可选。填写后局域网内免登录；留空则显示登录页，由用户在浏览器登录（会话保存 30 天） |
 | `HOST` | `0.0.0.0` | 生产服务监听地址 |

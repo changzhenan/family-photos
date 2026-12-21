@@ -35,6 +35,8 @@ import type {
   SessionState,
   TagCluster,
   TimelineFilter,
+  TripInsight,
+  UtilitySection,
 } from "./types";
 
 // Code-split heavy/non-initial views (removes Leaflet ~155KB + CSS from first screen!)
@@ -52,6 +54,12 @@ const TagsView = lazy(() =>
 );
 const Lightbox = lazy(() =>
   import("./components/Lightbox").then((m) => ({ default: m.Lightbox })),
+);
+const SearchView = lazy(() =>
+  import("./components/SearchView").then((m) => ({ default: m.SearchView })),
+);
+const UtilitiesView = lazy(() =>
+  import("./components/UtilitiesView").then((m) => ({ default: m.UtilitiesView })),
 );
 const SettingsSheet = lazy(() =>
   import("./components/SettingsSheet").then((m) => ({ default: m.SettingsSheet })),
@@ -103,6 +111,7 @@ function AppShell() {
   );
   const [removedDrillFileIds, setRemovedDrillFileIds] = useState<Set<number>>(() => new Set());
   const [deletedFileIds, setDeletedFileIds] = useState<Set<number>>(() => new Set());
+  const [favoriteOverrides, setFavoriteOverrides] = useState<Record<number, boolean>>({});
 
   const { tab, mediaFilter, drilldown } = route;
 
@@ -241,6 +250,44 @@ function AppShell() {
     [commitRoute],
   );
 
+  const openSearch = useCallback(() => {
+    const cur = routeRef.current;
+    const nextRoute: NavRouteState = {
+      tab: "search",
+      mediaFilter: cur.mediaFilter,
+      drilldown: null,
+      searchQuery: "",
+    };
+    commitRoute(nextRoute, "push", { fpSearch: true });
+    window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+  }, [commitRoute]);
+
+  const closeSearch = useCallback(() => {
+    const cur = routeRef.current;
+    const parentRoute: NavRouteState = {
+      tab: "library",
+      mediaFilter: cur.mediaFilter,
+      drilldown: null,
+    };
+    if (window.history.state?.fpSearch) {
+      setBootstrapDays(null);
+      setRoute(parentRoute);
+      window.history.back();
+    } else {
+      commitRoute(parentRoute, "replace");
+    }
+  }, [commitRoute]);
+
+  const handleSearchQueryChange = useCallback(
+    (nextQuery: string) => {
+      const cur = routeRef.current;
+      if (cur.tab !== "search") return;
+      if ((cur.searchQuery ?? "") === nextQuery) return;
+      commitRoute({ ...cur, searchQuery: nextQuery }, "replace");
+    },
+    [commitRoute],
+  );
+
   const closeDrilldown = useCallback(() => {
     const cur = routeRef.current;
     const parentRoute: NavRouteState = {
@@ -262,9 +309,66 @@ function AppShell() {
         title: place.name,
         subtitle: "足迹地点",
         filter: { places: String(place.osm_id) },
+        placeOsmId: place.osm_id,
       });
     },
     [openDrilldown],
+  );
+
+  const openTrip = useCallback(
+    (trip: TripInsight) => {
+      openDrilldown({
+        title: trip.placeName,
+        subtitle: trip.daysCount > 1 ? `${trip.daysCount} 天旅程` : "单日出游",
+        filter: { places: String(trip.osm_id) },
+        dayIds: trip.dayIds,
+        placeOsmId: trip.osm_id,
+      });
+    },
+    [openDrilldown],
+  );
+
+  const openTagName = useCallback(
+    (tagName: string, title?: string) => {
+      openDrilldown({
+        title: title || tagName.replace(/^#/, ""),
+        subtitle: "标签",
+        filter: { tags: tagName },
+      });
+    },
+    [openDrilldown],
+  );
+
+  const openUtility = useCallback(
+    (section: UtilitySection) => {
+      const cur = routeRef.current;
+      commitRoute(
+        {
+          tab: "utilities",
+          mediaFilter: cur.mediaFilter,
+          drilldown: null,
+          utilitySection: section,
+        },
+        "push",
+      );
+      window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+    },
+    [commitRoute],
+  );
+
+  const openMediaFilterFromUtility = useCallback(
+    (media: "fav" | "vid" | "recent") => {
+      commitRoute(
+        {
+          tab: "library",
+          mediaFilter: media,
+          drilldown: null,
+        },
+        "push",
+      );
+      window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
+    },
+    [commitRoute],
   );
 
   const openPerson = useCallback(
@@ -351,6 +455,22 @@ function AppShell() {
     });
   }, []);
 
+  const handleLightboxPhotoFavoriteChanged = useCallback((fileid: number, favorite: boolean) => {
+    setFavoriteOverrides((prev) => ({ ...prev, [fileid]: favorite }));
+  }, []);
+
+  const handleLightboxPhotoHiddenChanged = useCallback((fileid: number, hidden: boolean) => {
+    const isViewingHidden =
+      routeRef.current.tab === "utilities" && routeRef.current.utilitySection === "hidden";
+    if ((hidden && !isViewingHidden) || (!hidden && isViewingHidden)) {
+      setRemovedDrillFileIds((prev) => {
+        const next = new Set(prev);
+        next.add(fileid);
+        return next;
+      });
+    }
+  }, []);
+
   const combinedRemovedIds = useMemo(() => {
     if (removedDrillFileIds.size === 0) return deletedFileIds;
     if (deletedFileIds.size === 0) return removedDrillFileIds;
@@ -394,9 +514,9 @@ function AppShell() {
   }
 
   const isMapFullBleed = tab === "map" && !drilldown;
-  const isLibraryActive = tab === "library" && !drilldown;
+  const isLibraryActive = (tab === "library" && !drilldown) || tab === "search";
   const isMapActive = tab === "map" && !drilldown;
-  const isExploreActive = tab === "explore" && !drilldown;
+  const isExploreActive = (tab === "explore" || tab === "utilities") && !drilldown;
   const isDiscoverActive = (tab === "people" || tab === "tags") && !drilldown;
 
   return (
@@ -407,9 +527,12 @@ function AppShell() {
             title={drilldown.title}
             subtitle={drilldown.subtitle}
             filter={drilldown.filter}
+            dayIds={drilldown.dayIds}
+            placeOsmId={drilldown.placeOsmId}
             initialDays={bootstrapDays}
             coverTarget={drilldownCoverTarget}
             removedFileIds={combinedRemovedIds}
+            favoriteOverrides={favoriteOverrides}
             onBack={closeDrilldown}
             onOpenPhoto={openPhoto}
             onOpenSettings={handleOpenSettings}
@@ -419,12 +542,40 @@ function AppShell() {
             title="图库"
             initialDays={bootstrapDays}
             removedFileIds={deletedFileIds}
+            favoriteOverrides={favoriteOverrides}
             showMediaFilters
             mediaFilter={mediaFilter}
             onMediaFilterChange={handleMediaFilterChange}
+            onOpenSearch={openSearch}
             onOpenPhoto={openPhoto}
             onOpenSettings={handleOpenSettings}
           />
+        ) : tab === "search" ? (
+          <Suspense fallback={<RouteFallback />}>
+            <SearchView
+              query={route.searchQuery ?? ""}
+              onQueryChange={handleSearchQueryChange}
+              onBack={closeSearch}
+              onOpenPhoto={openPhoto}
+              onOpenPerson={openPerson}
+              onOpenPlace={openPlace}
+              onOpenTag={openTag}
+              onOpenSettings={handleOpenSettings}
+            />
+          </Suspense>
+        ) : tab === "utilities" ? (
+          <Suspense fallback={<RouteFallback />}>
+            <UtilitiesView
+              section={route.utilitySection ?? "hub"}
+              onChangeSection={(next) => openUtility(next)}
+              onBack={() => switchTab("explore")}
+              onOpenTagName={openTagName}
+              onOpenMediaFilter={openMediaFilterFromUtility}
+              onOpenPhoto={openPhoto}
+              onOpenSettings={handleOpenSettings}
+              onPhotoDeleted={handleLightboxPhotoDeleted}
+            />
+          </Suspense>
         ) : tab === "map" ? (
           <Suspense fallback={<RouteFallback />}>
             <AmapPhotosView
@@ -440,7 +591,11 @@ function AppShell() {
             <ExploreView
               onOpenPhoto={openPhoto}
               onOpenPlace={openPlace}
+              onOpenTrip={openTrip}
               onOpenPerson={openPerson}
+              onOpenTagName={openTagName}
+              onOpenMediaFilter={openMediaFilterFromUtility}
+              onOpenUtility={openUtility}
               onGoToTab={(target) => switchTab(target === "discover" ? "people" : target)}
               onOpenSettings={handleOpenSettings}
             />
@@ -550,6 +705,8 @@ function AppShell() {
             onJumpToMap={handleJumpToMap}
             onPhotoTagsChanged={handleLightboxPhotoTagsChanged}
             onPhotoDeleted={handleLightboxPhotoDeleted}
+            onPhotoFavoriteChanged={handleLightboxPhotoFavoriteChanged}
+            onPhotoHiddenChanged={handleLightboxPhotoHiddenChanged}
           />
         </Suspense>
       )}

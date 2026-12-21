@@ -16,3 +16,6 @@ certs/
 # 日志与系统文件
 *.log
 .DS_Store
+
+# 本地 OCR 搜索索引（含图片文字，请勿提交）
+family-photos/data/

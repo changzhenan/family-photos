@@ -2,26 +2,36 @@ import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState
 import {
   Check,
   CheckSquare,
+  EyeOff,
   Film,
+  Filter,
   Grid2x2,
   Grid3x3,
   Heart,
   Image as ImageIcon,
   LayoutGrid,
   Loader2,
+  MapPin,
   Play,
+  Search,
   Tag,
   Trash2,
   X,
 } from "lucide-react";
 import {
   batchDeletePhotos,
+  batchSetPhotoFavorite,
   batchUpdatePhotoTags,
   deletePhoto,
   fetchDays,
+  fetchExcludedIds,
   fetchPhotosForDays,
+  fetchRecentlyAdded,
+  fetchSinglePlaceInsight,
   fetchTags,
   setClusterCover,
+  setPhotoFavorite,
+  setPhotosHidden,
   thumbUrl,
 } from "../lib/api";
 import {
@@ -39,6 +49,7 @@ import {
   formatFullDateTime,
 } from "../lib/format";
 import { loadDensity, saveDensity } from "../lib/navigation";
+import { loadHideClutter, saveHideClutter } from "../lib/preferences";
 import { useLongPress } from "../lib/useLongPress";
 import type {
   CoverTarget,
@@ -46,6 +57,7 @@ import type {
   GridDensity,
   MediaFilter,
   PhotoItem,
+  PlaceInsight,
   TimelineFilter,
 } from "../types";
 import { ContextActionMenu, type ContextMenuItem } from "./ContextActionMenu";
@@ -63,14 +75,22 @@ interface TimelineViewProps {
   filter?: TimelineFilter;
   /** Optional pre-fetched days from /api/bootstrap to eliminate first-screen waterfall */
   initialDays?: DayBucket[] | null;
+  /** Optional explicit dayIds subset (e.g. for a specific Trip or Check-in Visit) */
+  dayIds?: number[];
+  /** Optional place osm_id to display Check-in Count & Visit timeline pills */
+  placeOsmId?: number;
   /** Optional target for setting manual cover (present in Person & Tag drilldowns) */
   coverTarget?: CoverTarget | null;
   /** External removed/deleted fileids (from Lightbox single delete or tag removal) */
   removedFileIds?: ReadonlySet<number>;
+  /** External favorite overrides from Lightbox */
+  favoriteOverrides?: Readonly<Record<number, boolean>>;
   showMediaFilters?: boolean;
   mediaFilter?: MediaFilter;
   onMediaFilterChange?: (next: MediaFilter) => void;
   onBack?: () => void;
+  /** Open OCR full-text search page (shown on the top-level library tab) */
+  onOpenSearch?: () => void;
   onOpenPhoto: (photos: PhotoItem[], index: number, coverContext?: CoverTarget | null) => void;
   onOpenSettings: () => void;
 }
@@ -447,12 +467,16 @@ export function TimelineView({
   subtitle,
   filter,
   initialDays,
+  dayIds,
+  placeOsmId,
   coverTarget,
   removedFileIds,
+  favoriteOverrides,
   showMediaFilters = false,
   mediaFilter: controlledMediaFilter,
   onMediaFilterChange,
   onBack,
+  onOpenSearch,
   onOpenPhoto,
   onOpenSettings,
 }: TimelineViewProps) {
@@ -478,6 +502,54 @@ export function TimelineView({
     });
   }, []);
 
+  const [hideClutter, setHideClutterState] = useState<boolean>(() => loadHideClutter());
+  const toggleHideClutter = useCallback(() => {
+    setHideClutterState((prev) => {
+      const next = !prev;
+      saveHideClutter(next);
+      return next;
+    });
+  }, []);
+
+  const [excludedHiddenIds, setExcludedHiddenIds] = useState<Set<number>>(() => new Set());
+  const [excludedClutterIds, setExcludedClutterIds] = useState<Set<number>>(() => new Set());
+  const [placeInsight, setPlaceInsight] = useState<PlaceInsight | null>(null);
+  const [activeVisitId, setActiveVisitId] = useState<string | null>(null);
+  const [localFavOverrides, setLocalFavOverrides] = useState<Record<number, boolean>>({});
+
+  const isViewingHiddenTag = filter?.tags === "已隐藏";
+  const isRecentMode = showMediaFilters && mediaFilter === "recent";
+
+  // Load hidden & clutter exclusion sets in background
+  useEffect(() => {
+    if (isViewingHiddenTag) return;
+    const controller = new AbortController();
+    void fetchExcludedIds(controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setExcludedHiddenIds(new Set(res.hiddenIds));
+        setExcludedClutterIds(new Set(res.clutterIds));
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [isViewingHiddenTag]);
+
+  // Load place check-in count & visit breakdown when drilling into a Place
+  useEffect(() => {
+    setActiveVisitId(null);
+    if (!placeOsmId) {
+      setPlaceInsight(null);
+      return;
+    }
+    const controller = new AbortController();
+    void fetchSinglePlaceInsight(placeOsmId, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setPlaceInsight(res);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [placeOsmId]);
+
   const effectiveFilter = useMemo<TimelineFilter>(() => {
     const merged: TimelineFilter = { ...(filter ?? {}) };
     if (showMediaFilters) {
@@ -487,7 +559,16 @@ export function TimelineView({
     return merged;
   }, [filter, showMediaFilters, mediaFilter]);
 
-  const filterKey = JSON.stringify(effectiveFilter);
+  const activeDayIdSubset = useMemo<Set<number> | null>(() => {
+    if (activeVisitId && placeInsight) {
+      const found = placeInsight.visits.find((v) => v.id === activeVisitId);
+      if (found) return new Set(found.dayIds);
+    }
+    if (dayIds && dayIds.length > 0) return new Set(dayIds);
+    return null;
+  }, [activeVisitId, placeInsight, dayIds]);
+
+  const filterKey = `${isRecentMode ? "__recent__" : JSON.stringify(effectiveFilter)}:${dayIds?.join(",") ?? ""}`;
 
   const initialSeed = useMemo(() => {
     if (initialDays && initialDays.length > 0) return initialDays;
@@ -583,7 +664,37 @@ export function TimelineView({
     setScrollTop(0);
     setThumbRatio(0);
 
-    if (initialDays && initialDays === usedBootstrapRef.current) {
+    if (isRecentMode) {
+      setLoadingDays(true);
+      setPhotosByDay({});
+      photosByDayRef.current = {};
+      fetchRecentlyAdded(180, controller.signal)
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          const byDay = new Map<number, PhotoItem[]>();
+          for (const item of res.items) {
+            const list = byDay.get(item.dayid) ?? [];
+            list.push(item);
+            byDay.set(item.dayid, list);
+          }
+          const buckets: DayBucket[] = Array.from(byDay.entries())
+            .sort((a, b) => b[0] - a[0])
+            .map(([dayid, detail]) => ({ dayid, count: detail.length, detail }));
+          setDays(buckets);
+          const preloaded = hydratePreloadedPhotos(buckets);
+          setPhotosByDay(preloaded);
+          photosByDayRef.current = preloaded;
+          setLoadingDays(false);
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          setError(err instanceof Error ? err.message : "加载最近添加失败");
+          setLoadingDays(false);
+        });
+      return () => controller.abort();
+    }
+
+    if (initialDays && initialDays === usedBootstrapRef.current && (!dayIds || dayIds.length === 0)) {
       usedBootstrapRef.current = null;
       const preloaded = hydratePreloadedPhotos(initialDays);
       setDays(initialDays);
@@ -608,7 +719,11 @@ export function TimelineView({
     }
 
     fetchDays(effectiveFilter, controller.signal)
-      .then((list) => {
+      .then((rawList) => {
+        const list =
+          dayIds && dayIds.length > 0
+            ? rawList.filter((b) => dayIds.includes(b.dayid))
+            : rawList;
         setCachedDays(filterKey, list);
         setDays(list);
         const preloaded = hydratePreloadedPhotos(list);
@@ -642,13 +757,47 @@ export function TimelineView({
   }, [filterKey]);
 
   const effectivePhotosByDay = useMemo(() => {
-    if (!removedFileIds || removedFileIds.size === 0) return photosByDay;
+    const applyClutter = showMediaFilters && hideClutter;
+    const hasExclusions =
+      (removedFileIds && removedFileIds.size > 0) ||
+      (!isViewingHiddenTag && excludedHiddenIds.size > 0) ||
+      (applyClutter && excludedClutterIds.size > 0);
+    const hasFavOverrides =
+      (favoriteOverrides && Object.keys(favoriteOverrides).length > 0) ||
+      Object.keys(localFavOverrides).length > 0;
+    if (!hasExclusions && !hasFavOverrides) return photosByDay;
+
     const filtered: Record<number, PhotoItem[]> = {};
     for (const [k, list] of Object.entries(photosByDay)) {
-      filtered[Number(k)] = list.filter((p) => !removedFileIds.has(p.fileid));
+      filtered[Number(k)] = list
+        .filter((p) => {
+          if (removedFileIds?.has(p.fileid)) return false;
+          if (!isViewingHiddenTag && excludedHiddenIds.has(p.fileid)) return false;
+          if (applyClutter && excludedClutterIds.has(p.fileid)) return false;
+          return true;
+        })
+        .map((p) => {
+          const ov =
+            p.fileid in localFavOverrides
+              ? localFavOverrides[p.fileid]
+              : favoriteOverrides && p.fileid in favoriteOverrides
+                ? favoriteOverrides[p.fileid]
+                : undefined;
+          return ov !== undefined ? { ...p, isfavorite: ov ? 1 : 0 } : p;
+        });
     }
     return filtered;
-  }, [photosByDay, removedFileIds]);
+  }, [
+    photosByDay,
+    removedFileIds,
+    isViewingHiddenTag,
+    excludedHiddenIds,
+    showMediaFilters,
+    hideClutter,
+    excludedClutterIds,
+    favoriteOverrides,
+    localFavOverrides,
+  ]);
 
   const widthBucket = Math.round(containerWidth / 12);
   useEffect(() => {
@@ -682,18 +831,26 @@ export function TimelineView({
     return () => ro.disconnect();
   }, [loadingDays, days.length]);
 
-  const totalCount = useMemo(() => days.reduce((sum, d) => sum + d.count, 0), [days]);
+  const displayDays = useMemo(
+    () => (activeDayIdSubset ? days.filter((d) => activeDayIdSubset.has(d.dayid)) : days),
+    [days, activeDayIdSubset],
+  );
+
+  const totalCount = useMemo(
+    () => displayDays.reduce((sum, d) => sum + d.count, 0),
+    [displayDays],
+  );
 
   const yearTotals = useMemo(() => {
     const map = new Map<number, number>();
-    for (const d of days) {
+    for (const d of displayDays) {
       const ymd = dayIdToYmd(d.dayid);
       if (ymd && ymd.year > 1900) {
         map.set(ymd.year, (map.get(ymd.year) ?? 0) + d.count);
       }
     }
     return map;
-  }, [days]);
+  }, [displayDays]);
 
   const showYearBanners = yearTotals.size > 1 || (!onBack && yearTotals.size > 0);
 
@@ -706,8 +863,8 @@ export function TimelineView({
     let prevMonthKey = "";
     let cursor = 0;
 
-    for (let i = 0; i < days.length; i += 1) {
-      const bucket = days[i];
+    for (let i = 0; i < displayDays.length; i += 1) {
+      const bucket = displayDays[i];
       const ymd = dayIdToYmd(bucket.dayid);
       const year = ymd?.year ?? 0;
       const month = ymd?.month ?? 0;
@@ -783,7 +940,7 @@ export function TimelineView({
       yearMarkers: yMarkers,
       monthTicks: mTicks,
     };
-  }, [days, density, containerWidth, isMobile, showYearBanners, yearTotals, measureVersion]);
+  }, [displayDays, density, containerWidth, isMobile, showYearBanners, yearTotals, measureVersion]);
 
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
@@ -1209,15 +1366,118 @@ export function TimelineView({
     }
   };
 
+  const toggleSingleFavorite = useCallback(
+    async (photo: PhotoItem) => {
+      if (quickBusy) return;
+      const nextFav = !photo.isfavorite;
+      setQuickBusy(true);
+      setLocalFavOverrides((prev) => ({ ...prev, [photo.fileid]: nextFav }));
+      try {
+        await setPhotoFavorite(photo.fileid, nextFav);
+        invalidateDaysCache(false);
+        showToast(nextFav ? "已添加到个人收藏" : "已取消收藏");
+      } catch (err) {
+        setLocalFavOverrides((prev) => ({ ...prev, [photo.fileid]: !nextFav }));
+        showToast(err instanceof Error ? err.message : "收藏操作失败");
+      } finally {
+        setQuickBusy(false);
+      }
+    },
+    [quickBusy, showToast],
+  );
+
+  const batchFavoriteSelected = useCallback(
+    async (ids: number[], favorite: boolean) => {
+      if (ids.length === 0 || quickBusy) return;
+      setQuickBusy(true);
+      try {
+        const res = await batchSetPhotoFavorite(ids, favorite);
+        invalidateDaysCache(false);
+        if (res.succeeded.length > 0) {
+          setLocalFavOverrides((prev) => {
+            const next = { ...prev };
+            for (const fid of res.succeeded) next[fid] = favorite;
+            return next;
+          });
+          setSelectedIds(new Set());
+          setSelectMode(false);
+          showToast(
+            favorite
+              ? `已收藏 ${res.succeeded.length} 项`
+              : `已取消收藏 ${res.succeeded.length} 项`,
+          );
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "批量收藏失败");
+      } finally {
+        setQuickBusy(false);
+      }
+    },
+    [quickBusy, showToast],
+  );
+
+  const toggleHidePhotos = useCallback(
+    async (ids: number[], hidden: boolean) => {
+      if (ids.length === 0 || quickBusy) return;
+      setQuickBusy(true);
+      try {
+        const res = await setPhotosHidden(ids, hidden);
+        invalidateDaysCache(false);
+        invalidateTagsCache();
+        if (res.succeeded.length > 0) {
+          if (hidden && !isViewingHiddenTag) {
+            setExcludedHiddenIds((prev) => {
+              const next = new Set(prev);
+              for (const fid of res.succeeded) next.add(fid);
+              return next;
+            });
+          } else if (!hidden && isViewingHiddenTag) {
+            removeFileIdsFromLocalState(res.succeeded);
+          }
+          setSelectedIds(new Set());
+          setSelectMode(false);
+          showToast(
+            hidden
+              ? `已隐藏 ${res.succeeded.length} 项（可在实用工具查看）`
+              : `已恢复显示 ${res.succeeded.length} 项`,
+          );
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "操作失败");
+      } finally {
+        setQuickBusy(false);
+      }
+    },
+    [isViewingHiddenTag, quickBusy, removeFileIdsFromLocalState, showToast],
+  );
+
   // Build iOS Long-Press Context Menu items for a single photo tile
   const photoContextItems = useMemo<ContextMenuItem[]>(() => {
     if (!contextPhoto) return [];
     const items: ContextMenuItem[] = [
       {
+        id: "toggle-fav",
+        label: contextPhoto.isfavorite ? "取消收藏" : "添加到个人收藏",
+        icon: (
+          <Heart
+            size={17}
+            fill={contextPhoto.isfavorite ? "#ff375f" : "none"}
+            color={contextPhoto.isfavorite ? "#ff375f" : "currentColor"}
+          />
+        ),
+        onSelect: () => void toggleSingleFavorite(contextPhoto),
+      },
+      {
         id: "edit-tags",
         label: "编辑标签",
         icon: <Tag size={17} />,
         onSelect: () => setTagSheetFileIds([contextPhoto.fileid]),
+      },
+      {
+        id: "toggle-hidden",
+        label: isViewingHiddenTag ? "取消隐藏" : "移入「已隐藏」",
+        icon: <EyeOff size={17} />,
+        onSelect: () => void toggleHidePhotos([contextPhoto.fileid], !isViewingHiddenTag),
       },
     ];
 
@@ -1264,6 +1524,9 @@ export function TimelineView({
     coverTarget,
     effectiveFilter.tags,
     title,
+    isViewingHiddenTag,
+    toggleSingleFavorite,
+    toggleHidePhotos,
     setPhotoAsActiveCover,
     removePhotosFromContextTag,
   ]);
@@ -1274,7 +1537,9 @@ export function TimelineView({
       ? "个人收藏"
       : mediaFilter === "vid"
         ? "视频"
-        : "图库"
+        : mediaFilter === "recent"
+          ? "最近添加"
+          : "图库"
     : title;
 
   const resolvedSubtitle = onBack
@@ -1357,6 +1622,17 @@ export function TimelineView({
         belowTitle={
           showMediaFilters ? (
             <div className="library-filter-bar">
+              {onOpenSearch && (
+                <button
+                  type="button"
+                  className="library-search-entry"
+                  onClick={onOpenSearch}
+                  aria-label="搜索人物、地点、年份或画面文字"
+                >
+                  <Search size={15} />
+                  <span>搜索人物、地点、年份或文字</span>
+                </button>
+              )}
               <div className="ios-segmented" role="tablist" aria-label="媒体筛选">
                 <button
                   type="button"
@@ -1366,6 +1642,15 @@ export function TimelineView({
                   onClick={() => setMediaFilter("all")}
                 >
                   全部
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={mediaFilter === "recent"}
+                  className={`ios-segmented__btn ${mediaFilter === "recent" ? "is-active" : ""}`}
+                  onClick={() => setMediaFilter("recent")}
+                >
+                  最近添加
                 </button>
                 <button
                   type="button"
@@ -1386,10 +1671,63 @@ export function TimelineView({
                   视频
                 </button>
               </div>
+              <button
+                type="button"
+                className={`clutter-toggle-btn ${hideClutter ? "is-active" : ""}`}
+                onClick={toggleHideClutter}
+                title="隐藏截图、票据、证件与模糊废片"
+              >
+                <Filter size={13} />
+                <span>{hideClutter ? "已隐藏杂图" : "隐藏杂图"}</span>
+              </button>
             </div>
           ) : undefined
         }
       />
+
+      {/* Place Check-in Count & Visit Breakdown Banner */}
+      {placeInsight && placeInsight.visitCount > 0 && (
+        <div className="place-checkin-bar">
+          <div className="place-checkin-bar__summary tnum">
+            <MapPin size={14} />
+            <span>
+              共打卡 <strong>{placeInsight.visitCount}</strong> 次 · 跨越 {placeInsight.totalDays} 天
+            </span>
+          </div>
+          {placeInsight.visits.length > 1 && (
+            <div className="place-checkin-bar__pills">
+              <button
+                type="button"
+                className={`checkin-pill ${activeVisitId === null ? "is-active" : ""}`}
+                onClick={() => setActiveVisitId(null)}
+              >
+                全部 ({formatCount(placeInsight.count)})
+              </button>
+              {placeInsight.visits.slice(0, 16).map((v) => {
+                const startYmd = dayIdToYmd(v.startDayId);
+                const endYmd = dayIdToYmd(v.endDayId);
+                const label = startYmd
+                  ? v.startDayId === v.endDayId || !endYmd
+                    ? `${startYmd.year}/${startYmd.month}/${startYmd.day}`
+                    : startYmd.year === endYmd.year && startYmd.month === endYmd.month
+                      ? `${startYmd.year}/${startYmd.month}/${startYmd.day}–${endYmd.day}`
+                      : `${startYmd.year}/${startYmd.month}/${startYmd.day}–${endYmd.month}/${endYmd.day}`
+                  : "一次打卡";
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    className={`checkin-pill tnum ${activeVisitId === v.id ? "is-active" : ""}`}
+                    onClick={() => setActiveVisitId((prev) => (prev === v.id ? null : v.id))}
+                  >
+                    {label} · {v.photoCount}张
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {toast && (
         <div className="floating-toast" role="status">
@@ -1517,6 +1855,24 @@ export function TimelineView({
                 <span>移出标签</span>
               </button>
             )}
+            <button
+              type="button"
+              className="selection-bar__btn"
+              disabled={selectedFileIds.length === 0 || quickBusy}
+              onClick={() => void batchFavoriteSelected(selectedFileIds, true)}
+            >
+              <Heart size={14} />
+              <span>收藏</span>
+            </button>
+            <button
+              type="button"
+              className="selection-bar__btn"
+              disabled={selectedFileIds.length === 0 || quickBusy}
+              onClick={() => void toggleHidePhotos(selectedFileIds, !isViewingHiddenTag)}
+            >
+              <EyeOff size={14} />
+              <span>{isViewingHiddenTag ? "取消隐藏" : "隐藏"}</span>
+            </button>
             <button
               type="button"
               className="selection-bar__btn selection-bar__btn--danger"
