@@ -1,22 +1,49 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
-import { Check, Image as ImageIcon, Users } from "lucide-react";
+import {
+  Check,
+  ChevronRight,
+  Compass,
+  Copy,
+  EyeOff,
+  Film,
+  Heart,
+  Image as ImageIcon,
+  MapPin,
+  Pin,
+  PinOff,
+  Shield,
+  Sparkles,
+  Trash2,
+  Users,
+  Wrench,
+} from "lucide-react";
 import {
   clusterPreviewUrl,
   fetchDays,
+  fetchDuplicatesStatus,
+  fetchExcludedIds,
   fetchPeople,
   fetchPhotosForDays,
+  fetchPlaceInsights,
   fetchPlaces,
+  fetchTrips,
   thumbUrl,
 } from "../lib/api";
 import { getCoverVersion } from "../lib/cache";
 import { dayIdToYmd, formatCount } from "../lib/format";
+import { loadPinnedCollections, savePinnedCollections } from "../lib/preferences";
 import { useLongPress } from "../lib/useLongPress";
 import type {
   CoverTarget,
   DayBucket,
+  DuplicatesStatus,
   PersonCluster,
   PhotoItem,
+  PinnedCollectionItem,
   PlaceCluster,
+  PlaceInsight,
+  TripInsight,
+  UtilitySection,
 } from "../types";
 import { ContextActionMenu, type ContextMenuItem } from "./ContextActionMenu";
 import { CoverPickerSheet } from "./CoverPickerSheet";
@@ -26,7 +53,11 @@ import { clearSmartCoverCache, SmartCover } from "./SmartCover";
 interface ExploreViewProps {
   onOpenPhoto: (photos: PhotoItem[], index: number) => void;
   onOpenPlace: (place: PlaceCluster) => void;
+  onOpenTrip: (trip: TripInsight) => void;
   onOpenPerson: (person: PersonCluster) => void;
+  onOpenTagName: (tagName: string, title?: string) => void;
+  onOpenMediaFilter: (media: "fav" | "vid" | "recent") => void;
+  onOpenUtility: (section: UtilitySection) => void;
   onGoToTab: (tab: "map" | "discover") => void;
   onOpenSettings: () => void;
 }
@@ -38,6 +69,17 @@ interface MemoryStory {
   subtitle: string;
   cover: PhotoItem;
   photos: PhotoItem[];
+}
+
+function formatTripRange(startDayId: number, endDayId: number): string {
+  const s = dayIdToYmd(startDayId);
+  const e = dayIdToYmd(endDayId);
+  if (!s) return "";
+  if (!e || startDayId === endDayId) return `${s.year}年${s.month}月${s.day}日`;
+  if (s.year === e.year && s.month === e.month) {
+    return `${s.year}年${s.month}月${s.day}–${e.day}日`;
+  }
+  return `${s.year}年${s.month}月${s.day}日–${e.month}月${e.day}日`;
 }
 
 const ExplorePersonTile = memo(function ExplorePersonTile({
@@ -91,19 +133,29 @@ const ExplorePersonTile = memo(function ExplorePersonTile({
 export function ExploreView({
   onOpenPhoto,
   onOpenPlace,
+  onOpenTrip,
   onOpenPerson,
+  onOpenTagName,
+  onOpenMediaFilter,
+  onOpenUtility,
   onGoToTab,
   onOpenSettings,
 }: ExploreViewProps) {
   const [days, setDays] = useState<DayBucket[]>([]);
   const [places, setPlaces] = useState<PlaceCluster[]>([]);
+  const [placeInsightMap, setPlaceInsightMap] = useState<Record<number, PlaceInsight>>({});
+  const [trips, setTrips] = useState<TripInsight[]>([]);
   const [people, setPeople] = useState<PersonCluster[]>([]);
   const [stories, setStories] = useState<MemoryStory[]>([]);
+  const [dupStatus, setDupStatus] = useState<DuplicatesStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [contextPerson, setContextPerson] = useState<PersonCluster | null>(null);
   const [coverPicker, setCoverPicker] = useState<CoverTarget | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
+
+  const [pinned, setPinned] = useState<PinnedCollectionItem[]>(() => loadPinnedCollections());
+  const [editingPinned, setEditingPinned] = useState(false);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -112,18 +164,56 @@ export function ExploreView({
     }, 2400);
   }, []);
 
+  const togglePinItem = useCallback(
+    (item: PinnedCollectionItem) => {
+      setPinned((prev) => {
+        const exists = prev.some((x) => x.id === item.id);
+        const next = exists ? prev.filter((x) => x.id !== item.id) : [item, ...prev];
+        savePinnedCollections(next);
+        showToast(exists ? `已取消置顶「${item.label}」` : `已置顶「${item.label}」`);
+        return next;
+      });
+    },
+    [showToast],
+  );
+
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
+
+    void fetchPlaceInsights(controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        const m: Record<number, PlaceInsight> = {};
+        for (const p of res.places) m[p.osm_id] = p;
+        setPlaceInsightMap(m);
+      })
+      .catch(() => undefined);
+
+    void fetchTrips(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setTrips(res.trips);
+      })
+      .catch(() => undefined);
+
+    void fetchDuplicatesStatus(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) setDupStatus(res);
+      })
+      .catch(() => undefined);
 
     Promise.allSettled([
       fetchDays(undefined, controller.signal),
       fetchPlaces(controller.signal),
       fetchPeople(controller.signal),
-    ]).then(async ([daysRes, plcRes, pplRes]) => {
+      fetchExcludedIds(controller.signal),
+    ]).then(async ([daysRes, plcRes, pplRes, exclRes]) => {
       if (controller.signal.aborted) return;
 
       const allDays = daysRes.status === "fulfilled" ? daysRes.value : [];
+      const hiddenSet = new Set<number>(
+        exclRes.status === "fulfilled" ? exclRes.value.hiddenIds : [],
+      );
       setDays(allDays);
       setPlaces(plcRes.status === "fulfilled" ? plcRes.value : []);
       setPeople(pplRes.status === "fulfilled" ? pplRes.value : []);
@@ -133,14 +223,12 @@ export function ExploreView({
       const curMonth = now.getMonth() + 1;
       const curDay = now.getDate();
 
-      // 1. Try exact "On This Day" in previous years
       let matched = allDays.filter((b) => {
         const ymd = dayIdToYmd(b.dayid);
         return ymd && ymd.year < curYear && ymd.month === curMonth && ymd.day === curDay;
       });
-      let isExactToday = matched.length > 0;
+      const isExactToday = matched.length > 0;
 
-      // 2. Try ±3 days in previous years
       if (matched.length === 0) {
         matched = allDays
           .filter((b) => {
@@ -159,11 +247,13 @@ export function ExploreView({
 
       if (matched.length > 0) {
         try {
-          const items = await fetchPhotosForDays(
-            matched.map((m) => m.dayid),
-            undefined,
-            controller.signal,
-          );
+          const items = (
+            await fetchPhotosForDays(
+              matched.map((m) => m.dayid),
+              undefined,
+              controller.signal,
+            )
+          ).filter((p) => !hiddenSet.has(p.fileid));
           const byYear = new Map<number, PhotoItem[]>();
           for (const item of items) {
             const ymd = dayIdToYmd(item.dayid);
@@ -192,16 +282,13 @@ export function ExploreView({
         }
       }
 
-      // 3. Fallback: pick a rich recent highlight day so Hero Card is always vivid & full-bleed
       if (builtStories.length === 0 && allDays.length > 0) {
         const recentCandidates = allDays.slice(0, 12);
         const bestRecent = [...recentCandidates].sort((a, b) => b.count - a.count)[0] ?? allDays[0];
         try {
-          const recentItems = await fetchPhotosForDays(
-            [bestRecent.dayid],
-            undefined,
-            controller.signal,
-          );
+          const recentItems = (
+            await fetchPhotosForDays([bestRecent.dayid], undefined, controller.signal)
+          ).filter((p) => !hiddenSet.has(p.fileid));
           const cover = recentItems.find((p) => !p.isvideo) ?? recentItems[0];
           if (cover) {
             const ymd = dayIdToYmd(bestRecent.dayid);
@@ -240,16 +327,63 @@ export function ExploreView({
     return { totalMedia, span };
   }, [days]);
 
+  const handleOpenPinned = (item: PinnedCollectionItem) => {
+    if (editingPinned) {
+      togglePinItem(item);
+      return;
+    }
+    if (item.kind === "utility") {
+      if (item.key === "fav" || item.key === "vid" || item.key === "recent") {
+        onOpenMediaFilter(item.key);
+      } else if (item.key === "duplicates" || item.key === "trash" || item.key === "hidden") {
+        onOpenUtility(item.key);
+      } else if (item.key === "docs") {
+        onOpenTagName("重要证件", "重要证件");
+      }
+      return;
+    }
+    if (item.kind === "person") {
+      const found = people.find((p) => `${p.user_id}/${p.id}` === item.key);
+      if (found) onOpenPerson(found);
+      return;
+    }
+    if (item.kind === "place") {
+      const found = places.find((p) => String(p.osm_id) === item.key);
+      if (found) onOpenPlace(found);
+      return;
+    }
+    if (item.kind === "tag") {
+      onOpenTagName(item.key, item.label);
+    }
+  };
+
   const personContextItems = useMemo<ContextMenuItem[]>(() => {
     if (!contextPerson) return [];
     const clusterKey = `${contextPerson.user_id}/${contextPerson.id}`;
     const displayName = contextPerson.name || "未命名";
+    const pinId = `person-${clusterKey}`;
+    const isPinned = pinned.some((p) => p.id === pinId);
     return [
       {
         id: "open-person",
         label: "查看全部照片",
         icon: <Users size={17} />,
         onSelect: () => onOpenPerson(contextPerson),
+      },
+      {
+        id: "pin-person",
+        label: isPinned ? "取消置顶" : "置顶到精选首页",
+        icon: isPinned ? <PinOff size={17} /> : <Pin size={17} />,
+        onSelect: () =>
+          togglePinItem({
+            id: pinId,
+            kind: "person",
+            key: clusterKey,
+            label: displayName,
+            subtitle: `${formatCount(contextPerson.count)} 张`,
+            cover: contextPerson.cover,
+            coverEtag: contextPerson.cover_etag,
+          }),
       },
       {
         id: "set-person-cover",
@@ -263,16 +397,27 @@ export function ExploreView({
           }),
       },
     ];
-  }, [contextPerson, onOpenPerson]);
+  }, [contextPerson, onOpenPerson, pinned, togglePinItem]);
 
   const heroStory = stories[0] ?? null;
   const moreStories = stories.slice(1);
+
+  const renderPinnedIcon = (item: PinnedCollectionItem) => {
+    if (item.kind === "person") return <Users size={16} />;
+    if (item.kind === "place") return <MapPin size={16} />;
+    if (item.key === "fav") return <Heart size={16} />;
+    if (item.key === "vid") return <Film size={16} />;
+    if (item.key === "duplicates") return <Copy size={16} />;
+    if (item.key === "docs") return <Shield size={16} />;
+    if (item.key === "hidden") return <EyeOff size={16} />;
+    if (item.key === "trash") return <Trash2 size={16} />;
+    return <Sparkles size={16} />;
+  };
 
   return (
     <div className="explore-page">
       <IosNavBar title="精选" onOpenSettings={onOpenSettings} />
 
-      {/* Full-bleed 16:10 Apple Photos Memory Hero Card */}
       {loading && !heroStory ? (
         <div className="hero-memory-skeleton skeleton-box" />
       ) : heroStory ? (
@@ -296,7 +441,91 @@ export function ExploreView({
         </section>
       ) : null}
 
-      {/* Additional On This Day Memories */}
+      <section>
+        <div className="section-head">
+          <h2>置顶合集</h2>
+          <button
+            type="button"
+            className="section-head__link"
+            onClick={() => setEditingPinned((v) => !v)}
+          >
+            {editingPinned ? "完成" : "自定义"}
+          </button>
+        </div>
+        <div className="pinned-strip">
+          {pinned.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`pinned-card ${editingPinned ? "is-editing" : ""}`}
+              onClick={() => handleOpenPinned(item)}
+            >
+              <span className="pinned-card__icon">{renderPinnedIcon(item)}</span>
+              <span className="pinned-card__text">
+                <span className="pinned-card__title">{item.label}</span>
+                {item.subtitle && <span className="pinned-card__sub">{item.subtitle}</span>}
+              </span>
+              {editingPinned && <span className="pinned-card__rm">×</span>}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="pinned-card pinned-card--more"
+            onClick={() => onOpenUtility("hub")}
+          >
+            <span className="pinned-card__icon">
+              <Wrench size={16} />
+            </span>
+            <span className="pinned-card__text">
+              <span className="pinned-card__title">实用工具</span>
+              <span className="pinned-card__sub">
+                {dupStatus?.available ? `${dupStatus.totalGroups}组重复` : "查重/回收站/隐藏"}
+              </span>
+            </span>
+            <ChevronRight size={14} style={{ opacity: 0.5 }} />
+          </button>
+        </div>
+      </section>
+
+      {trips.length > 0 && (
+        <section>
+          <div className="section-head">
+            <h2>旅程</h2>
+            <span className="section-head__meta tnum">{trips.length} 次出游</span>
+          </div>
+          <div className="memory-strip">
+            {trips.slice(0, 14).map((trip) => (
+              <button
+                key={trip.id}
+                type="button"
+                className="memory-hero-card"
+                onClick={() => onOpenTrip(trip)}
+              >
+                <SmartCover
+                  backend="places"
+                  clusterKey={String(trip.osm_id)}
+                  coverId={trip.cover}
+                  coverEtag={trip.cover_etag}
+                  fallbackFilter={{ places: String(trip.osm_id) }}
+                  alt={trip.placeName}
+                  size={640}
+                />
+                <div className="memory-hero-card__grad">
+                  <span className="memory-hero-card__kicker tnum">
+                    <Compass size={11} style={{ marginRight: 4, verticalAlign: -1 }} />
+                    {trip.daysCount > 1 ? `${trip.daysCount} 天旅程` : "单日出游"}
+                  </span>
+                  <div className="memory-hero-card__title">{trip.placeName}</div>
+                  <div className="memory-hero-card__sub tnum">
+                    {formatTripRange(trip.startDayId, trip.endDayId)} · {formatCount(trip.photoCount)} 张
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       {moreStories.length > 0 && (
         <section>
           <div className="section-head">
@@ -326,7 +555,6 @@ export function ExploreView({
         </section>
       )}
 
-      {/* Top Places — Photo-first frameless rounded cards */}
       {places.length > 0 && (
         <section>
           <div className="section-head">
@@ -340,34 +568,37 @@ export function ExploreView({
             </button>
           </div>
           <div className="photo-card-grid">
-            {places.slice(0, 12).map((place) => (
-              <button
-                key={place.osm_id}
-                type="button"
-                className="photo-overlay-card"
-                onClick={() => onOpenPlace(place)}
-              >
-                <SmartCover
-                  backend="places"
-                  clusterKey={String(place.osm_id)}
-                  coverId={place.cover}
-                  coverEtag={place.cover_etag}
-                  fallbackFilter={{ places: String(place.osm_id) }}
-                  alt={place.name}
-                />
-                <div className="photo-overlay-card__scrim">
-                  <div className="photo-overlay-card__title">{place.name}</div>
-                  <div className="photo-overlay-card__meta tnum">
-                    {formatCount(place.count)} 张
+            {places.slice(0, 12).map((place) => {
+              const insight = placeInsightMap[place.osm_id];
+              return (
+                <button
+                  key={place.osm_id}
+                  type="button"
+                  className="photo-overlay-card"
+                  onClick={() => onOpenPlace(place)}
+                >
+                  <SmartCover
+                    backend="places"
+                    clusterKey={String(place.osm_id)}
+                    coverId={place.cover}
+                    coverEtag={place.cover_etag}
+                    fallbackFilter={{ places: String(place.osm_id) }}
+                    alt={place.name}
+                  />
+                  <div className="photo-overlay-card__scrim">
+                    <div className="photo-overlay-card__title">{place.name}</div>
+                    <div className="photo-overlay-card__meta tnum">
+                      {insight && insight.visitCount > 0 ? `打卡 ${insight.visitCount} 次 · ` : ""}
+                      {formatCount(place.count)} 张
+                    </div>
                   </div>
-                </div>
-              </button>
-            ))}
+                </button>
+              );
+            })}
           </div>
         </section>
       )}
 
-      {/* People — Borderless Apple circular portraits */}
       {people.length > 0 && (
         <section>
           <div className="section-head">
@@ -393,6 +624,59 @@ export function ExploreView({
           </div>
         </section>
       )}
+
+      <section>
+        <div className="section-head">
+          <h2>实用工具</h2>
+          <button
+            type="button"
+            className="section-head__link"
+            onClick={() => onOpenUtility("hub")}
+          >
+            查看全部
+          </button>
+        </div>
+        <div className="util-list-card">
+          <button
+            type="button"
+            className="util-row"
+            onClick={() => onOpenUtility("duplicates")}
+          >
+            <span className="util-row__icon util-row__icon--amber">
+              <Copy size={15} />
+            </span>
+            <span className="util-row__label">重复项目与连拍</span>
+            <span className="util-row__count tnum">
+              {dupStatus?.available ? `${formatCount(dupStatus.totalGroups)} 组` : "离线查重"}
+            </span>
+            <ChevronRight size={15} className="util-row__chev" />
+          </button>
+          <button
+            type="button"
+            className="util-row"
+            onClick={() => onOpenUtility("hidden")}
+          >
+            <span className="util-row__icon util-row__icon--indigo">
+              <EyeOff size={15} />
+            </span>
+            <span className="util-row__label">已隐藏</span>
+            <span className="util-row__count">密码保护</span>
+            <ChevronRight size={15} className="util-row__chev" />
+          </button>
+          <button
+            type="button"
+            className="util-row"
+            onClick={() => onOpenUtility("trash")}
+          >
+            <span className="util-row__icon util-row__icon--gray">
+              <Trash2 size={15} />
+            </span>
+            <span className="util-row__label">最近删除</span>
+            <span className="util-row__count">一键恢复</span>
+            <ChevronRight size={15} className="util-row__chev" />
+          </button>
+        </div>
+      </section>
 
       {toast && (
         <div className="floating-toast" role="status">
@@ -433,7 +717,6 @@ export function ExploreView({
         }}
       />
 
-      {/* Quiet bottom memory summary */}
       {footerMeta.totalMedia > 0 && (
         <footer className="explore-footer tnum">
           {footerMeta.span ? `${footerMeta.span} · ` : ""}

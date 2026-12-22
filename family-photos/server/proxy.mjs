@@ -1225,7 +1225,6 @@ async function handleManageRequest(req, res, pathname, auth, config) {
 const DEFAULT_OCR_DB_CANDIDATES = [
   path.join(projectRoot, "data", "ocr_index.db"),
   path.resolve(projectRoot, "..", "ai-tagger", "ocr_index.db"),
-  "/Volumes/Intel 1T SSD/ai-tagger/ocr_index.db",
 ];
 
 function resolveOcrDbPath(config) {

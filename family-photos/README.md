@@ -1,6 +1,6 @@
 # 家庭相册 · Apple 风格 Web 客户端
 
-独立于 Nextcloud 前端的家庭相册 Web 应用，采用 **Apple Photos（iOS 18 / macOS Sequoia）浅色为主、支持 OLED 深色切换** 的视觉体系，并接入 **高德高清地图 + WGS-84 ↔ GCJ-02 精确坐标纠偏**，支持单张/批量标签整理、长按快捷菜单、人物与标签封面自定义及照片安全移入回收站。
+独立于 Nextcloud 前端的家庭相册 Web 应用，采用 **Apple Photos（iOS 18 / macOS Sequoia）浅色为主、支持 OLED 深色切换** 的视觉体系，并接入 **高德高清地图 + WGS-84 ↔ GCJ-02 精确坐标纠偏**，支持单张/批量标签整理、一键收藏、多选「选择到这里」引导线、地点打卡次数与自动旅程、置顶合集、统一聚合搜索（人/地/标签 + 本地 OCR）、实用工具专区（重复合并、回收站恢复、PIN 锁已隐藏相册）以及 30 天限时只读外链分享与全屏幻灯片。
 
 完整项目说明、环境变量、部署与自托管教程见仓库根目录 [README.md](../README.md) 和 [docs/SELF_HOSTING.md](../docs/SELF_HOSTING.md)。
 

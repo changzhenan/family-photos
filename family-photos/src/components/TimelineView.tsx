@@ -4,7 +4,6 @@ import {
   CheckSquare,
   EyeOff,
   Film,
-  Filter,
   Grid2x2,
   Grid3x3,
   Heart,
@@ -49,7 +48,6 @@ import {
   formatFullDateTime,
 } from "../lib/format";
 import { loadDensity, saveDensity } from "../lib/navigation";
-import { loadHideClutter, saveHideClutter } from "../lib/preferences";
 import { useLongPress } from "../lib/useLongPress";
 import type {
   CoverTarget,
@@ -229,6 +227,8 @@ const PhotoTile = memo(function PhotoTile({
   onLongPressPhoto: (photo: PhotoItem) => void;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const touchMovedRef = useRef(false);
 
   const handleLongPress = useCallback(() => {
     onLongPressPhoto(photo);
@@ -256,16 +256,44 @@ const PhotoTile = memo(function PhotoTile({
       className={`photo-tile ${selectMode ? "photo-tile--selectable" : ""} ${
         selected ? "is-selected" : ""
       }`}
+      data-fileid={photo.fileid}
+      data-dayid={photo.dayid}
       style={justifiedStyle}
       role="button"
       tabIndex={0}
       aria-pressed={selectMode ? selected : undefined}
-      onTouchStart={lp.onTouchStart}
-      onTouchMove={lp.onTouchMove}
-      onTouchEnd={lp.onTouchEnd}
-      onTouchCancel={lp.onTouchCancel}
+      onTouchStart={(e) => {
+        if (e.touches.length === 1) {
+          touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+          touchMovedRef.current = false;
+        }
+        lp.onTouchStart(e);
+      }}
+      onTouchMove={(e) => {
+        if (touchStartRef.current && e.touches.length === 1) {
+          const dx = e.touches[0].clientX - touchStartRef.current.x;
+          const dy = e.touches[0].clientY - touchStartRef.current.y;
+          if (dx * dx + dy * dy > 64) {
+            touchMovedRef.current = true;
+          }
+        }
+        lp.onTouchMove(e);
+      }}
+      onTouchEnd={() => {
+        touchStartRef.current = null;
+        lp.onTouchEnd();
+      }}
+      onTouchCancel={() => {
+        touchStartRef.current = null;
+        touchMovedRef.current = false;
+        lp.onTouchCancel();
+      }}
       onContextMenu={lp.onContextMenu}
       onClick={(e) => {
+        if (touchMovedRef.current) {
+          touchMovedRef.current = false;
+          return;
+        }
         if (lp.consumeLongPressClick()) return;
         onSelect(photo, e.shiftKey);
       }}
@@ -502,17 +530,7 @@ export function TimelineView({
     });
   }, []);
 
-  const [hideClutter, setHideClutterState] = useState<boolean>(() => loadHideClutter());
-  const toggleHideClutter = useCallback(() => {
-    setHideClutterState((prev) => {
-      const next = !prev;
-      saveHideClutter(next);
-      return next;
-    });
-  }, []);
-
   const [excludedHiddenIds, setExcludedHiddenIds] = useState<Set<number>>(() => new Set());
-  const [excludedClutterIds, setExcludedClutterIds] = useState<Set<number>>(() => new Set());
   const [placeInsight, setPlaceInsight] = useState<PlaceInsight | null>(null);
   const [activeVisitId, setActiveVisitId] = useState<string | null>(null);
   const [localFavOverrides, setLocalFavOverrides] = useState<Record<number, boolean>>({});
@@ -520,7 +538,7 @@ export function TimelineView({
   const isViewingHiddenTag = filter?.tags === "已隐藏";
   const isRecentMode = showMediaFilters && mediaFilter === "recent";
 
-  // Load hidden & clutter exclusion sets in background
+  // Load hidden exclusion set in background
   useEffect(() => {
     if (isViewingHiddenTag) return;
     const controller = new AbortController();
@@ -528,7 +546,6 @@ export function TimelineView({
       .then((res) => {
         if (controller.signal.aborted) return;
         setExcludedHiddenIds(new Set(res.hiddenIds));
-        setExcludedClutterIds(new Set(res.clutterIds));
       })
       .catch(() => undefined);
     return () => controller.abort();
@@ -586,6 +603,11 @@ export function TimelineView({
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const lastSelectedIdRef = useRef<number | null>(null);
+  const [anchorPhoto, setAnchorPhoto] = useState<{ fileid: number; dayid: number } | null>(null);
+  const [anchorScrollTop, setAnchorScrollTop] = useState<number | null>(null);
+  const [rangeSelecting, setRangeSelecting] = useState(false);
+  const guideLineRef = useRef<HTMLDivElement | null>(null);
+  const lastScrollAtRef = useRef<number>(0);
 
   const [contextPhoto, setContextPhoto] = useState<PhotoItem | null>(null);
   const [tagSheetFileIds, setTagSheetFileIds] = useState<number[] | null>(null);
@@ -757,11 +779,9 @@ export function TimelineView({
   }, [filterKey]);
 
   const effectivePhotosByDay = useMemo(() => {
-    const applyClutter = showMediaFilters && hideClutter;
     const hasExclusions =
       (removedFileIds && removedFileIds.size > 0) ||
-      (!isViewingHiddenTag && excludedHiddenIds.size > 0) ||
-      (applyClutter && excludedClutterIds.size > 0);
+      (!isViewingHiddenTag && excludedHiddenIds.size > 0);
     const hasFavOverrides =
       (favoriteOverrides && Object.keys(favoriteOverrides).length > 0) ||
       Object.keys(localFavOverrides).length > 0;
@@ -773,7 +793,6 @@ export function TimelineView({
         .filter((p) => {
           if (removedFileIds?.has(p.fileid)) return false;
           if (!isViewingHiddenTag && excludedHiddenIds.has(p.fileid)) return false;
-          if (applyClutter && excludedClutterIds.has(p.fileid)) return false;
           return true;
         })
         .map((p) => {
@@ -792,9 +811,6 @@ export function TimelineView({
     removedFileIds,
     isViewingHiddenTag,
     excludedHiddenIds,
-    showMediaFilters,
-    hideClutter,
-    excludedClutterIds,
     favoriteOverrides,
     localFavOverrides,
   ]);
@@ -1008,6 +1024,7 @@ export function TimelineView({
     };
 
     const onScroll = () => {
+      lastScrollAtRef.current = performance.now();
       if (!isScrubbingRef.current) {
         markScrolling();
       }
@@ -1199,6 +1216,11 @@ export function TimelineView({
 
   const handleSelectPhoto = useCallback(
     (clicked: PhotoItem, shiftKey: boolean) => {
+      // Guard against accidental clicks while scrubbing or stopping a fast momentum scroll
+      if (isScrubbingRef.current || performance.now() - lastScrollAtRef.current < 140) {
+        return;
+      }
+
       if (selectMode) {
         setSelectedIds((prev) => {
           const next = new Set(prev);
@@ -1223,6 +1245,8 @@ export function TimelineView({
           lastSelectedIdRef.current = clicked.fileid;
           return next;
         });
+        setAnchorPhoto({ fileid: clicked.fileid, dayid: clicked.dayid });
+        setAnchorScrollTop(scrollTopRef.current);
         return;
       }
 
@@ -1236,6 +1260,139 @@ export function TimelineView({
     },
     [selectMode, flatLoadedPhotos, onOpenPhoto, coverTarget],
   );
+
+  // Range-select from anchorPhoto up to the photo currently aligned with the horizontal guide line
+  const handleSelectRangeToGuide = useCallback(async () => {
+    if (!anchorPhoto || rangeSelecting) return;
+    const guideY =
+      guideLineRef.current?.getBoundingClientRect().top ??
+      Math.round(window.innerHeight - 138);
+
+    // Find the photo tile intersecting (or closest to) the horizontal guide line
+    let targetFileId: number | null = null;
+    let targetDayId: number | null = null;
+
+    if (listRef.current) {
+      const tiles = listRef.current.querySelectorAll<HTMLElement>(".photo-tile[data-fileid]");
+      let bestDist = Infinity;
+      let intersectingLast: { fileid: number; dayid: number; right: number } | null = null;
+
+      tiles.forEach((el) => {
+        const rect = el.getBoundingClientRect();
+        if (rect.height <= 0) return;
+        const fid = Number(el.dataset.fileid);
+        const did = Number(el.dataset.dayid);
+        if (!fid) return;
+
+        if (rect.top <= guideY && rect.bottom >= guideY) {
+          // Pick the rightmost tile on the row cut by the guide line
+          if (!intersectingLast || rect.right >= intersectingLast.right) {
+            intersectingLast = { fileid: fid, dayid: did, right: rect.right };
+          }
+        } else {
+          const midY = (rect.top + rect.bottom) / 2;
+          const dist = Math.abs(midY - guideY);
+          if (dist < bestDist) {
+            bestDist = dist;
+            targetFileId = fid;
+            targetDayId = did;
+          }
+        }
+      });
+
+      if (intersectingLast !== null) {
+        const chosen = intersectingLast as { fileid: number; dayid: number };
+        targetFileId = chosen.fileid;
+        targetDayId = chosen.dayid;
+      }
+    }
+
+    // Fallback to the day layout item at guideY if tiles are still loading
+    if (targetDayId === null && layoutRef.current.length > 0) {
+      const relY = Math.max(0, window.scrollY + guideY - getListTop());
+      const idx = findDayIndexAtY(layoutRef.current, relY);
+      const dayItem = layoutRef.current[idx];
+      if (dayItem) targetDayId = dayItem.bucket.dayid;
+    }
+
+    if (targetDayId === null) return;
+
+    const anchorIdx = displayDays.findIndex((d) => d.dayid === anchorPhoto.dayid);
+    const targetIdx = displayDays.findIndex((d) => d.dayid === targetDayId);
+    if (anchorIdx < 0 || targetIdx < 0) return;
+
+    const [loIdx, hiIdx] = anchorIdx <= targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+    const rangeBuckets = displayDays.slice(loIdx, Math.min(hiIdx + 1, loIdx + 120));
+
+    // Fetch any unloaded days between anchor and target so the selection is 100% continuous
+    const missingDayIds = rangeBuckets
+      .map((b) => b.dayid)
+      .filter((did) => photosByDayRef.current[did] === undefined);
+
+    setRangeSelecting(true);
+    try {
+      const mergedMap: Record<number, PhotoItem[]> = { ...effectivePhotosByDay };
+      if (missingDayIds.length > 0) {
+        const fetchedByDay: Record<number, PhotoItem[]> = {};
+        for (let i = 0; i < missingDayIds.length; i += 40) {
+          const chunk = missingDayIds.slice(i, i + 40);
+          const items = await fetchPhotosForDays(chunk, effectiveFilter);
+          for (const did of chunk) fetchedByDay[did] = [];
+          for (const it of items) {
+            if (!fetchedByDay[it.dayid]) fetchedByDay[it.dayid] = [];
+            fetchedByDay[it.dayid].push(it);
+          }
+        }
+        setPhotosByDay((prev) => ({ ...prev, ...fetchedByDay }));
+        Object.assign(mergedMap, fetchedByDay);
+      }
+
+      const ordered: PhotoItem[] = [];
+      for (const b of rangeBuckets) {
+        const list = mergedMap[b.dayid];
+        if (list) ordered.push(...list);
+      }
+      if (ordered.length === 0) return;
+
+      const aPos = ordered.findIndex((p) => p.fileid === anchorPhoto.fileid);
+      const tPos =
+        targetFileId !== null
+          ? ordered.findIndex((p) => p.fileid === targetFileId)
+          : anchorIdx <= targetIdx
+            ? ordered.length - 1
+            : 0;
+
+      const startPos = aPos >= 0 ? aPos : 0;
+      const endPos = tPos >= 0 ? tPos : ordered.length - 1;
+      const [s, e] = startPos <= endPos ? [startPos, endPos] : [endPos, startPos];
+      const slice = ordered.slice(s, e + 1);
+
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const p of slice) next.add(p.fileid);
+        return next;
+      });
+      const endPhoto = ordered[endPos];
+      if (endPhoto) {
+        lastSelectedIdRef.current = endPhoto.fileid;
+        setAnchorPhoto({ fileid: endPhoto.fileid, dayid: endPhoto.dayid });
+      }
+      setAnchorScrollTop(scrollTopRef.current);
+      showToast(`已连续选中 ${slice.length} 项`);
+    } catch {
+      showToast("连续选择失败，请稍后重试");
+    } finally {
+      setRangeSelecting(false);
+    }
+  }, [
+    anchorPhoto,
+    rangeSelecting,
+    displayDays,
+    effectivePhotosByDay,
+    effectiveFilter,
+    getListTop,
+    showToast,
+  ]);
 
   const handleLongPressPhoto = useCallback((photo: PhotoItem) => {
     setContextPhoto(photo);
@@ -1507,6 +1664,8 @@ export function TimelineView({
         setSelectMode(true);
         setSelectedIds(new Set([contextPhoto.fileid]));
         lastSelectedIdRef.current = contextPhoto.fileid;
+        setAnchorPhoto({ fileid: contextPhoto.fileid, dayid: contextPhoto.dayid });
+        setAnchorScrollTop(scrollTopRef.current);
       },
     });
 
@@ -1549,10 +1708,9 @@ export function TimelineView({
   const DensityIcon =
     density === "compact" ? Grid3x3 : density === "justified" ? LayoutGrid : Grid2x2;
 
-  // Clean Apple Photos top bar: only "选择" + grid density + settings (no cluttered buttons!)
   const navRightActions = (
     <>
-      {days.length > 0 && (
+      {days.length > 0 && (!showMediaFilters || selectMode) && (
         <button
           type="button"
           className={`ios-pill-btn ${selectMode ? "is-active" : ""}`}
@@ -1561,6 +1719,8 @@ export function TimelineView({
               setSelectMode(false);
               setSelectedIds(new Set());
               lastSelectedIdRef.current = null;
+              setAnchorPhoto(null);
+              setAnchorScrollTop(null);
             } else {
               setSelectMode(true);
             }
@@ -1646,15 +1806,6 @@ export function TimelineView({
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={mediaFilter === "recent"}
-                  className={`ios-segmented__btn ${mediaFilter === "recent" ? "is-active" : ""}`}
-                  onClick={() => setMediaFilter("recent")}
-                >
-                  最近添加
-                </button>
-                <button
-                  type="button"
-                  role="tab"
                   aria-selected={mediaFilter === "fav"}
                   className={`ios-segmented__btn ${mediaFilter === "fav" ? "is-active" : ""}`}
                   onClick={() => setMediaFilter("fav")}
@@ -1671,15 +1822,6 @@ export function TimelineView({
                   视频
                 </button>
               </div>
-              <button
-                type="button"
-                className={`clutter-toggle-btn ${hideClutter ? "is-active" : ""}`}
-                onClick={toggleHideClutter}
-                title="隐藏截图、票据、证件与模糊废片"
-              >
-                <Filter size={13} />
-                <span>{hideClutter ? "已隐藏杂图" : "隐藏杂图"}</span>
-              </button>
             </div>
           ) : undefined
         }
@@ -1825,6 +1967,34 @@ export function TimelineView({
           </footer>
         </>
       )}
+
+      {/* Multi-Select Range Guide Line + "选择到这里" Button */}
+      {selectMode &&
+        anchorPhoto !== null &&
+        anchorScrollTop !== null &&
+        Math.abs(scrollTop - anchorScrollTop) > 60 && (
+          <div ref={guideLineRef} className="select-range-guide" aria-live="polite">
+            <div className="select-range-guide__line" aria-hidden="true" />
+            <button
+              type="button"
+              className="select-range-guide__btn"
+              disabled={rangeSelecting}
+              onClick={() => void handleSelectRangeToGuide()}
+            >
+              {rangeSelecting ? (
+                <>
+                  <Loader2 size={13} className="spin" />
+                  <span>正在选中…</span>
+                </>
+              ) : (
+                <>
+                  <CheckSquare size={13} />
+                  <span>选择到这里</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
 
       {/* Floating Batch Selection Action Bar */}
       {selectMode && (

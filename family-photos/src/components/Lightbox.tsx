@@ -7,11 +7,17 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Eye,
+  EyeOff,
+  Heart,
   Image as ImageIcon,
   Info,
   Loader2,
   MapPin,
+  Pause,
+  Play,
   Plus,
+  Share2,
   Sparkles,
   Tag,
   Trash2,
@@ -21,6 +27,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import {
+  createShareLink,
   createSystemTag,
   deletePhoto,
   fetchAllSystemTags,
@@ -29,6 +36,8 @@ import {
   highResUrl,
   livePhotoUrl,
   setClusterCover,
+  setPhotoFavorite,
+  setPhotosHidden,
   streamUrl,
   thumbUrl,
   updatePhotoTags,
@@ -60,6 +69,8 @@ interface LightboxProps {
   onJumpToMap?: (lat: number, lon: number, label?: string) => void;
   onPhotoTagsChanged?: (fileid: number, change: { added?: PhotoTag; removed?: PhotoTag }) => void;
   onPhotoDeleted?: (fileid: number) => void;
+  onPhotoFavoriteChanged?: (fileid: number, favorite: boolean) => void;
+  onPhotoHiddenChanged?: (fileid: number, hidden: boolean) => void;
   onCoverUpdated?: (target: CoverTarget, photo: PhotoItem) => void;
 }
 
@@ -110,6 +121,8 @@ export function Lightbox({
   onJumpToMap,
   onPhotoTagsChanged,
   onPhotoDeleted,
+  onPhotoFavoriteChanged,
+  onPhotoHiddenChanged,
   onCoverUpdated,
 }: LightboxProps) {
   const photo = photos[index];
@@ -127,6 +140,11 @@ export function Lightbox({
   const [coverBusyKey, setCoverBusyKey] = useState<string | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deletingPhoto, setDeletingPhoto] = useState(false);
+  const [favOverrides, setFavOverrides] = useState<Record<number, boolean>>({});
+  const [favBusy, setFavBusy] = useState(false);
+  const [hiddenBusy, setHiddenBusy] = useState(false);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [slideshowPlaying, setSlideshowPlaying] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const tagInputRef = useRef<HTMLInputElement | null>(null);
@@ -417,6 +435,106 @@ export function Lightbox({
     }, 60);
   };
 
+  const isFavorite = photo
+    ? photo.fileid in favOverrides
+      ? favOverrides[photo.fileid]
+      : Boolean(photo.isfavorite)
+    : false;
+
+  const isHidden = Boolean(info?.tags?.some((t) => t.name === "已隐藏"));
+
+  useEffect(() => {
+    if (!slideshowPlaying) return;
+    if (photos.length <= 1) {
+      setSlideshowPlaying(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (index < photos.length - 1) {
+        onChangeIndex(index + 1);
+      } else {
+        setSlideshowPlaying(false);
+        setChromeVisible(true);
+      }
+    }, 3500);
+    return () => window.clearInterval(timer);
+  }, [slideshowPlaying, index, photos.length, onChangeIndex]);
+
+  const handleToggleFavorite = async () => {
+    if (!photo || favBusy) return;
+    const next = !isFavorite;
+    setFavBusy(true);
+    setFavOverrides((prev) => ({ ...prev, [photo.fileid]: next }));
+    try {
+      await setPhotoFavorite(photo.fileid, next);
+      invalidateDaysCache(false);
+      onPhotoFavoriteChanged?.(photo.fileid, next);
+      showToast(next ? "已添加到个人收藏" : "已取消收藏");
+    } catch (err) {
+      setFavOverrides((prev) => ({ ...prev, [photo.fileid]: !next }));
+      showToast(err instanceof Error ? err.message : "收藏操作失败");
+    } finally {
+      setFavBusy(false);
+    }
+  };
+
+  const handleToggleHidden = async () => {
+    if (!photo || hiddenBusy) return;
+    const nextHidden = !isHidden;
+    setHiddenBusy(true);
+    try {
+      const res = await setPhotosHidden([photo.fileid], nextHidden);
+      invalidateDaysCache(false);
+      invalidateTagsCache();
+      setInfo((prev) => {
+        if (!prev) return prev;
+        const cur = prev.tags ?? [];
+        if (nextHidden) {
+          if (cur.some((t) => t.name === "已隐藏")) return prev;
+          return { ...prev, tags: [...cur, { id: res.tagId, name: "已隐藏" }] };
+        }
+        return { ...prev, tags: cur.filter((t) => t.name !== "已隐藏") };
+      });
+      onPhotoHiddenChanged?.(photo.fileid, nextHidden);
+      showToast(nextHidden ? "已移入「已隐藏」相册" : "已从「已隐藏」恢复显示");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "隐藏操作失败");
+    } finally {
+      setHiddenBusy(false);
+    }
+  };
+
+  const handleShareLink = async () => {
+    if (!photo || shareBusy) return;
+    setShareBusy(true);
+    try {
+      const res = await createShareLink(photo.fileid, 30);
+      if (navigator.share) {
+        try {
+          await navigator.share({
+            title: photo.basename,
+            text: `家庭相册分享（有效期至 ${res.expireDate}）`,
+            url: res.url,
+          });
+          showToast("已调起系统分享");
+          return;
+        } catch {
+          // fall back to clipboard copy
+        }
+      }
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(res.url);
+        showToast(`已复制 30 天只读链接（至 ${res.expireDate}）`);
+      } else {
+        window.prompt("复制 30 天只读分享链接：", res.url);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "创建分享链接失败");
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
   const handleConfirmDeletePhoto = async () => {
     if (deletingPhoto) return;
     setDeletingPhoto(true);
@@ -484,6 +602,57 @@ export function Lightbox({
               <Sparkles size={14} /> LIVE
             </button>
           ) : null}
+
+          <button
+            type="button"
+            className={`lb-btn ${isFavorite ? "lb-btn--fav is-active" : ""}`}
+            disabled={favBusy}
+            onClick={() => void handleToggleFavorite()}
+            title={isFavorite ? "取消收藏" : "添加到个人收藏"}
+          >
+            <Heart
+              size={15}
+              fill={isFavorite ? "#ff375f" : "none"}
+              color={isFavorite ? "#ff375f" : "currentColor"}
+            />
+          </button>
+
+          {photos.length > 1 && (
+            <button
+              type="button"
+              className={`lb-btn ${slideshowPlaying ? "is-active" : ""}`}
+              onClick={() => {
+                setSlideshowPlaying((p) => {
+                  const next = !p;
+                  if (next) setChromeVisible(false);
+                  return next;
+                });
+              }}
+              title={slideshowPlaying ? "暂停幻灯片" : "自动播放幻灯片"}
+            >
+              {slideshowPlaying ? <Pause size={15} /> : <Play size={15} />}
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="lb-btn"
+            disabled={shareBusy}
+            onClick={() => void handleShareLink()}
+            title="生成 30 天只读分享链接"
+          >
+            {shareBusy ? <Loader2 size={15} className="spin" /> : <Share2 size={15} />}
+          </button>
+
+          <button
+            type="button"
+            className={`lb-btn ${isHidden ? "is-active" : ""}`}
+            disabled={hiddenBusy}
+            onClick={() => void handleToggleHidden()}
+            title={isHidden ? "取消隐藏" : "移入「已隐藏」相册"}
+          >
+            {isHidden ? <Eye size={15} /> : <EyeOff size={15} />}
+          </button>
 
           <button
             type="button"

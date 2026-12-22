@@ -4090,3 +4090,65 @@ img, video {
   font-size: 11px;
   opacity: 0.7;
 }
+
+
+/* Multi-Select Range Guide Line ("选择到这里") */
+.select-range-guide {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 132px;
+  z-index: 44;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 20px;
+  pointer-events: none;
+}
+.select-range-guide__line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 2px;
+  transform: translateY(-50%);
+  background: repeating-linear-gradient(
+    to right,
+    #0a84ff 0,
+    #0a84ff 8px,
+    rgba(10, 132, 255, 0.25) 8px,
+    rgba(10, 132, 255, 0.25) 14px
+  );
+  box-shadow: 0 0 8px rgba(10, 132, 255, 0.45);
+}
+.select-range-guide__btn {
+  position: relative;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.4);
+  background: #0a84ff;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 6px 20px rgba(10, 132, 255, 0.4);
+  cursor: pointer;
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+.select-range-guide__btn:active {
+  transform: scale(0.96);
+}
+.select-range-guide__btn:disabled {
+  opacity: 0.75;
+  cursor: default;
+}
+@media (max-width: 900px) {
+  .select-range-guide {
+    bottom: 150px;
+    padding: 0 14px;
+  }
+}

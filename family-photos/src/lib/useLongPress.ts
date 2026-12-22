@@ -24,13 +24,14 @@ export interface LongPressHandlers {
  * Cancels cleanly on scroll/drag and suppresses the trailing synthetic click.
  */
 export function useLongPress({
-  delay = 420,
-  moveThreshold = 10,
+  delay = 480,
+  moveThreshold = 7,
   disabled = false,
   onLongPress,
 }: LongPressOptions): LongPressHandlers {
   const timerRef = useRef<number | null>(null);
   const startPosRef = useRef<{ x: number; y: number } | null>(null);
+  const startScrollYRef = useRef<number>(0);
   const triggeredRef = useRef(false);
 
   const clear = useCallback(() => {
@@ -47,9 +48,17 @@ export function useLongPress({
       triggeredRef.current = false;
       const touch = e.touches[0];
       startPosRef.current = { x: touch.clientX, y: touch.clientY };
+      startScrollYRef.current = typeof window !== "undefined" ? window.scrollY : 0;
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
       timerRef.current = window.setTimeout(() => {
         timerRef.current = null;
+        if (
+          typeof window !== "undefined" &&
+          Math.abs(window.scrollY - startScrollYRef.current) > 4
+        ) {
+          startPosRef.current = null;
+          return;
+        }
         triggeredRef.current = true;
         try {
           navigator.vibrate?.(12);

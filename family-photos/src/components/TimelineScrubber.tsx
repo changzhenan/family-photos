@@ -161,8 +161,10 @@ export function TimelineScrubber({
     const el = trackRef.current;
     if (!el) return;
 
-    // Check if user pressed directly on a year tag button
-    const yearBtn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-year-index]");
+    // Check if user pressed directly on a year tag button or the thumb handle
+    const targetEl = e.target as HTMLElement | null;
+    const yearBtn = targetEl?.closest<HTMLElement>("[data-year-index]");
+    const onThumb = Boolean(targetEl?.closest(".timeline-scrubber__thumb-wrap"));
     const clickedYear =
       yearBtn && yearBtn.dataset.yearIndex !== undefined
         ? (yearMarkers[Number(yearBtn.dataset.yearIndex)] ?? null)
@@ -181,8 +183,9 @@ export function TimelineScrubber({
       // ignore if capture unavailable
     }
 
-    if (!clickedYear) {
-      // Immediate scrub when pressing directly on the track or handle
+    // On touchscreens, avoid accidental instant jump when brushing the track;
+    // only jump immediately if pressing the thumb directly or using a mouse.
+    if (!clickedYear && (e.pointerType !== "touch" || onThumb)) {
       dragStateRef.current.moved = true;
       onScrubStart();
       onScrubMove(computeRatioFromClientY(e.clientY));
@@ -194,7 +197,8 @@ export function TimelineScrubber({
 
     if (dragStateRef.current.pointerId === e.pointerId) {
       if (!dragStateRef.current.moved) {
-        if (Math.abs(e.clientY - dragStateRef.current.startY) >= 4) {
+        const threshold = e.pointerType === "touch" ? 8 : 4;
+        if (Math.abs(e.clientY - dragStateRef.current.startY) >= threshold) {
           dragStateRef.current.moved = true;
           onScrubStart();
           onScrubMove(ratio);
