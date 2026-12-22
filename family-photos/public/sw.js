@@ -1,8 +1,9 @@
-const CACHE_NAME = "family-photos-shell-v3";
+const CACHE_NAME = "family-photos-shell-v4";
 const PRECACHE_URLS = [
   "/",
   "/index.html",
   "/manifest.webmanifest",
+  "/manifest-dark.webmanifest",
   "/icon.svg",
   "/icon-192.png",
   "/icon-512.png",

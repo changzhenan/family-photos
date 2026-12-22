@@ -1,52 +1,126 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
   <defs>
-    <linearGradient id="bg-warm" x1="14" y1="8" x2="106" y2="112" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFDF9"/>
-      <stop offset="100%" stop-color="#F3EFEA"/>
+    <radialGradient id="bgGrad" cx="50%" cy="48%" r="65%">
+      <stop offset="0%" stop-color="#17171F"/>
+      <stop offset="58%" stop-color="#0E0E13"/>
+      <stop offset="100%" stop-color="#09090D"/>
+    </radialGradient>
+    <radialGradient id="glowWarm" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFB45A" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#FF8C6B" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#FF8C6B" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowCool" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#33DFD2" stop-opacity="0.30"/>
+      <stop offset="55%" stop-color="#3EE8A8" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#3EE8A8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="stemGrad" x1="226" y1="148" x2="178" y2="366" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFE46B"/>
+      <stop offset="48%" stop-color="#FFBE72"/>
+      <stop offset="100%" stop-color="#FF8E74"/>
     </linearGradient>
-    <linearGradient id="frame-sky" x1="22" y1="22" x2="78" y2="86" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#A1D8FA"/>
-      <stop offset="55%" stop-color="#6EB5F7"/>
-      <stop offset="100%" stop-color="#4A90E2"/>
+    <linearGradient id="loopGrad" x1="340" y1="146" x2="200" y2="294" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2AD6FE"/>
+      <stop offset="52%" stop-color="#3FEAC0"/>
+      <stop offset="100%" stop-color="#69F09E"/>
     </linearGradient>
-    <linearGradient id="frame-coral" x1="40" y1="32" x2="98" y2="96" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFAD85"/>
-      <stop offset="52%" stop-color="#FF8661"/>
-      <stop offset="100%" stop-color="#F26B5B"/>
-    </linearGradient>
-    <linearGradient id="glass-sheen" x1="42" y1="30" x2="94" y2="88" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.48"/>
-      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.12"/>
-      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
-    </linearGradient>
-    <filter id="card-shadow-back" x="14" y="18" width="76" height="82" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#5B7EA6" flood-opacity="0.18"/>
+    <radialGradient id="nodeGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFF0A8" stop-opacity="0.92"/>
+      <stop offset="58%" stop-color="#C8F0A8" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#69F09E" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="nodeCore" cx="46%" cy="44%" r="56%">
+      <stop offset="0%" stop-color="#FFE78C" stop-opacity="0.95"/>
+      <stop offset="70%" stop-color="#D7F2B0" stop-opacity="0.68"/>
+      <stop offset="100%" stop-color="#80F0AA" stop-opacity="0.32"/>
+    </radialGradient>
+    <filter id="softGlowWarm" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="10" result="blur"/>
+      <feColorMatrix in="blur" type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0.28 0" result="glow"/>
+      <feMerge><feMergeNode in="glow"/><feMergeNode in="SourceGraphic"/></feMerge>
     </filter>
-    <filter id="card-shadow-front" x="30" y="28" width="78" height="82" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="6" stdDeviation="5" flood-color="#C85A42" flood-opacity="0.22"/>
+    <filter id="softGlowCool" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="10" result="blur"/>
+      <feColorMatrix in="blur" type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0.24 0" result="glow"/>
+      <feMerge><feMergeNode in="glow"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="nodeShadow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="5" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
     </filter>
   </defs>
-
-  <!-- iOS Squircle Base (warm white gradient, transparent outer corners) -->
-  <rect x="2" y="2" width="116" height="116" rx="26.5" fill="url(#bg-warm)"/>
-  <rect x="2.5" y="2.5" width="115" height="115" rx="26" stroke="#8C7B6B" stroke-opacity="0.12" stroke-width="1"/>
-
-  <!-- Back Photo Frame (soft sky blue, tilted gently left) -->
-  <g transform="rotate(-8 50 56)" filter="url(#card-shadow-back)">
-    <rect x="24" y="26" width="52" height="58" rx="13" fill="url(#frame-sky)"/>
-    <rect x="24.6" y="26.6" width="50.8" height="56.8" rx="12.4" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="1.2"/>
-    <!-- Soft cloud / horizon suggestion -->
-    <path d="M24 68 C36 60, 48 64, 76 58 L76 71 C76 78.2 70.2 84 63 84 L37 84 C29.8 84 24 78.2 24 71 Z" fill="#FFFFFF" fill-opacity="0.22"/>
+  <rect width="512" height="512" fill="url(#bgGrad)"/>
+  <ellipse cx="196" cy="252" rx="145" ry="155" fill="url(#glowWarm)"/>
+  <ellipse cx="298" cy="222" rx="150" ry="145" fill="url(#glowCool)"/>
+  <g stroke="#E6ECF2" stroke-linecap="round">
+    <line x1="256.0" y1="64.0" x2="256.0" y2="44.0" stroke-opacity="0.28" stroke-width="3.2"/>
+    <line x1="276.9" y1="57.1" x2="278.2" y2="45.2" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="297.6" y1="60.4" x2="300.1" y2="48.6" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="317.8" y1="65.8" x2="321.5" y2="54.4" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="337.3" y1="73.3" x2="342.2" y2="62.3" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="356.0" y1="82.8" x2="362.0" y2="72.4" stroke-opacity="0.17" stroke-width="2.1"/>
+    <line x1="373.6" y1="94.2" x2="380.6" y2="84.5" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="389.8" y1="107.4" x2="397.9" y2="98.5" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="404.6" y1="122.2" x2="413.5" y2="114.1" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="417.8" y1="138.4" x2="427.5" y2="131.4" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="429.2" y1="156.0" x2="439.6" y2="150.0" stroke-opacity="0.17" stroke-width="2.1"/>
+    <line x1="438.7" y1="174.7" x2="449.7" y2="169.8" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="446.2" y1="194.2" x2="457.6" y2="190.5" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="451.6" y1="214.4" x2="463.4" y2="211.9" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="454.9" y1="235.1" x2="466.8" y2="233.8" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="448.0" y1="256.0" x2="468.0" y2="256.0" stroke-opacity="0.28" stroke-width="3.2"/>
+    <line x1="454.9" y1="276.9" x2="466.8" y2="278.2" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="451.6" y1="297.6" x2="463.4" y2="300.1" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="446.2" y1="317.8" x2="457.6" y2="321.5" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="438.7" y1="337.3" x2="449.7" y2="342.2" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="429.2" y1="356.0" x2="439.6" y2="362.0" stroke-opacity="0.17" stroke-width="2.1"/>
+    <line x1="417.8" y1="373.6" x2="427.5" y2="380.6" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="404.6" y1="389.8" x2="413.5" y2="397.9" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="389.8" y1="404.6" x2="397.9" y2="413.5" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="373.6" y1="417.8" x2="380.6" y2="427.5" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="356.0" y1="429.2" x2="362.0" y2="439.6" stroke-opacity="0.17" stroke-width="2.1"/>
+    <line x1="337.3" y1="438.7" x2="342.2" y2="449.7" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="317.8" y1="446.2" x2="321.5" y2="457.6" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="297.6" y1="451.6" x2="300.1" y2="463.4" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="276.9" y1="454.9" x2="278.2" y2="466.8" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="256.0" y1="448.0" x2="256.0" y2="468.0" stroke-opacity="0.28" stroke-width="3.2"/>
+    <line x1="235.1" y1="454.9" x2="233.8" y2="466.8" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="214.4" y1="451.6" x2="211.9" y2="463.4" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="194.2" y1="446.2" x2="190.5" y2="457.6" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="174.7" y1="438.7" x2="169.8" y2="449.7" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="156.0" y1="429.2" x2="150.0" y2="439.6" stroke-opacity="0.17" stroke-width="2.1"/>
+    <line x1="138.4" y1="417.8" x2="131.4" y2="427.5" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="122.2" y1="404.6" x2="114.1" y2="413.5" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="107.4" y1="389.8" x2="98.5" y2="397.9" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="94.2" y1="373.6" x2="84.5" y2="380.6" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="82.8" y1="356.0" x2="72.4" y2="362.0" stroke-opacity="0.17" stroke-width="2.1"/>
+    <line x1="73.3" y1="337.3" x2="62.3" y2="342.2" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="65.8" y1="317.8" x2="54.4" y2="321.5" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="60.4" y1="297.6" x2="48.6" y2="300.1" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="57.1" y1="276.9" x2="45.2" y2="278.2" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="64.0" y1="256.0" x2="44.0" y2="256.0" stroke-opacity="0.28" stroke-width="3.2"/>
+    <line x1="57.1" y1="235.1" x2="45.2" y2="233.8" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="60.4" y1="214.4" x2="48.6" y2="211.9" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="65.8" y1="194.2" x2="54.4" y2="190.5" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="73.3" y1="174.7" x2="62.3" y2="169.8" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="82.8" y1="156.0" x2="72.4" y2="150.0" stroke-opacity="0.17" stroke-width="2.1"/>
+    <line x1="94.2" y1="138.4" x2="84.5" y2="131.4" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="107.4" y1="122.2" x2="98.5" y2="114.1" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="122.2" y1="107.4" x2="114.1" y2="98.5" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="138.4" y1="94.2" x2="131.4" y2="84.5" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="156.0" y1="82.8" x2="150.0" y2="72.4" stroke-opacity="0.17" stroke-width="2.1"/>
+    <line x1="174.7" y1="73.3" x2="169.8" y2="62.3" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="194.2" y1="65.8" x2="190.5" y2="54.4" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="214.4" y1="60.4" x2="211.9" y2="48.6" stroke-opacity="0.12" stroke-width="1.8"/>
+    <line x1="235.1" y1="57.1" x2="233.8" y2="45.2" stroke-opacity="0.12" stroke-width="1.8"/>
   </g>
-
-  <!-- Front Frosted Photo Frame (warm coral orange, tilted gently right) -->
-  <g transform="rotate(6 68 65)" filter="url(#card-shadow-front)">
-    <rect x="42" y="36" width="54" height="58" rx="13.5" fill="url(#frame-coral)" fill-opacity="0.92"/>
-    <rect x="42" y="36" width="54" height="58" rx="13.5" fill="url(#glass-sheen)"/>
-    <rect x="42.6" y="36.6" width="52.8" height="56.8" rx="12.9" stroke="#FFFFFF" stroke-opacity="0.65" stroke-width="1.2"/>
-    <!-- Warm sun glow -->
-    <circle cx="60" cy="54" r="7.5" fill="#FFF8EE" fill-opacity="0.88"/>
-    <!-- Gentle hills / home horizon -->
-    <path d="M42 78 C53 67, 65 71, 76 66 C84 62.5, 91 66, 96 71 L96 80.5 C96 88 90 94 82.5 94 L55.5 94 C48 94 42 88 42 80.5 Z" fill="#FFF6EC" fill-opacity="0.34"/>
+  <g stroke-width="64" stroke-linecap="round">
+    <path d="M 224 152 L 266 152 C 330 152 362 192 350 232 C 338 272 298 286 248 286 L 194 286" stroke="url(#loopGrad)" stroke-linejoin="round" filter="url(#softGlowCool)"/>
+    <line x1="224" y1="152" x2="174" y2="362" stroke="url(#stemGrad)" filter="url(#softGlowWarm)"/>
+    <path d="M 326 266 C 304 281 278 286 248 286 L 194 286" stroke="url(#loopGrad)"/>
   </g>
+  <circle cx="194" cy="286" r="30" fill="url(#nodeGlow)"/>
+  <circle cx="194" cy="286" r="21" fill="url(#nodeCore)" filter="url(#nodeShadow)"/>
+  <circle cx="194" cy="286" r="21" stroke="#E8FFD0" stroke-opacity="0.45" stroke-width="1.5"/>
 </svg>

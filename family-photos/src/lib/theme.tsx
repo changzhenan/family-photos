@@ -20,7 +20,7 @@ function getSystemTheme(): ResolvedTheme {
 function resolveInitialPreference(): ThemePreference {
   if (typeof window === "undefined") return "system";
   try {
-    const saved = window.localStorage.getItem(STORAGE_KEY);
+    const saved = window.localStorage.getItem(STORAGE_KEY) || window.localStorage.getItem("family-photos-theme-v1");
     if (saved === "system" || saved === "light" || saved === "dark") return saved;
   } catch {
     // ignore
@@ -34,25 +34,6 @@ const ThemeContext = createContext<ThemeContextValue>({
   setPreference: () => undefined,
   toggleTheme: () => undefined,
 });
-
-function syncThemeColorMeta(preference: ThemePreference, resolved: ResolvedTheme) {
-  const metas = document.querySelectorAll('meta[name="theme-color"]');
-  if (preference === "system") {
-    metas.forEach((m) => {
-      const media = m.getAttribute("media");
-      if (media?.includes("dark")) {
-        m.setAttribute("content", "#000000");
-      } else {
-        m.setAttribute("content", "#f2f2f7");
-      }
-    });
-  } else {
-    const color = resolved === "dark" ? "#000000" : "#f2f2f7";
-    metas.forEach((m) => {
-      m.setAttribute("content", color);
-    });
-  }
-}
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [preference, setPreferenceState] = useState<ThemePreference>(resolveInitialPreference);
@@ -73,7 +54,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     const root = document.documentElement;
     root.dataset.theme = theme;
     root.style.colorScheme = theme;
-    syncThemeColorMeta(preference, theme);
+    const dark = theme === "dark";
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#000000" : "#f2f2f7");
+    const manifest = document.querySelector('link[rel="manifest"]');
+    const href = dark ? "/manifest-dark.webmanifest" : "/manifest.webmanifest";
+    if (manifest && manifest.getAttribute("href") !== href) manifest.setAttribute("href", href);
     try {
       window.localStorage.setItem(STORAGE_KEY, preference);
     } catch {

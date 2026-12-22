@@ -86,6 +86,7 @@ img, video {
 }
 
 .splash-screen__icon {
+  border-radius: 22%;
   width: 88px;
   height: 88px;
   filter: drop-shadow(0 12px 28px rgba(0, 0, 0, 0.08));
@@ -2072,6 +2073,7 @@ img, video {
 }
 
 .login-card__logo {
+  border-radius: 22%;
   width: 76px;
   height: 76px;
   margin: 0 auto 16px;

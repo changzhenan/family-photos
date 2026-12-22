@@ -1,4 +1,4 @@
-<img src="assets/icon.svg" width="72" height="72" alt="家庭相册图标">
+<img src="family-photos/public/icon.svg" width="72" height="72" alt="家庭相册图标">
 
 # 家庭相册 · Apple 风格 Web 客户端
 
@@ -53,8 +53,6 @@
 .
 ├── README.md
 ├── LICENSE
-├── assets/
-│   └── icon.svg
 ├── docs/
 │   ├── SELF_HOSTING.md         # 完整自托管部署、AI 打标与远程访问指南
 │   └── screenshots/            # README 预览截图（模拟示例数据）
