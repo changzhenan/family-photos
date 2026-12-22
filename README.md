@@ -10,7 +10,7 @@
 
 ## 预览截图
 
-> 以下为使用模拟示例数据生成的界面预览截图，不含任何真实照片（具体说明见 [docs/screenshots/README.md](docs/screenshots/README.md)）。
+> 以下界面截图使用模拟示例数据，照片与人物头像采用公开图库的实拍素材，不含作者的私人相册数据。素材来源见 [截图说明](docs/screenshots/README.md)。
 
 ### 桌面端预览
 
@@ -55,7 +55,7 @@
 ├── LICENSE
 ├── docs/
 │   ├── SELF_HOSTING.md         # 完整自托管部署、AI 打标与远程访问指南
-│   └── screenshots/            # README 预览截图（模拟示例数据）
+│   └── screenshots/            # README 预览截图（模拟数据与实拍素材）
 └── family-photos/
     ├── index.html
     ├── package.json
