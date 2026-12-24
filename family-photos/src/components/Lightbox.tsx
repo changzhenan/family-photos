@@ -14,6 +14,8 @@ import {
   Info,
   Loader2,
   MapPin,
+  Music,
+  VolumeX,
   Pause,
   Play,
   Plus,
@@ -57,6 +59,7 @@ import {
   formatFullDateTime,
 } from "../lib/format";
 import { wgs84ToGcj02 } from "../lib/geo";
+import { isLocationTag } from "../lib/tagGroups";
 import type { CoverTarget, PhotoInfo, PhotoItem, PhotoTag, SystemTagItem } from "../types";
 
 interface LightboxProps {
@@ -145,6 +148,11 @@ export function Lightbox({
   const [hiddenBusy, setHiddenBusy] = useState(false);
   const [shareBusy, setShareBusy] = useState(false);
   const [slideshowPlaying, setSlideshowPlaying] = useState(false);
+  const [musicEnabled, setMusicEnabled] = useState(true);
+  const [visible, setVisible] = useState(!document.hidden);
+  const musicRef = useRef<HTMLAudioElement>(null);
+  const playing = slideshowPlaying && visible && photos.length > 1 && Boolean(photo);
+  const canPlayMusic = !photo?.isvideo && !playingLive;
   const [toast, setToast] = useState<string | null>(null);
 
   const tagInputRef = useRef<HTMLInputElement | null>(null);
@@ -183,6 +191,7 @@ export function Lightbox({
     setInfo(null);
     fetchPhotoInfo(photo.fileid, controller.signal)
       .then((data) => {
+        if (controller.signal.aborted) return;
         setInfo(data);
         setLoadingInfo(false);
       })
@@ -291,6 +300,14 @@ export function Lightbox({
   }, [photos, index]);
 
   const photoTags = info?.tags ?? [];
+  const locations = info && info.fileid === photo?.fileid
+    ? [...new Set(
+        photoTags
+          .filter(tag => isLocationTag(tag.name))
+          .map(tag => tag.name.replace(/^#/, "").trim())
+          .filter(Boolean),
+      )]
+    : [];
   const photoTagIdSet = useMemo(() => new Set(photoTags.map((t) => t.id)), [photoTags]);
 
   const tagSuggestions = useMemo(() => {
@@ -307,8 +324,6 @@ export function Lightbox({
       (t) => t.name.toLowerCase() === q || t.name.replace(/^#/, "").toLowerCase() === q,
     );
   }, [allTags, tagInput]);
-
-  if (!photo) return null;
 
   const exif = info?.exif;
   const gpsLat = typeof exif?.GPSLatitude === "number" ? exif.GPSLatitude : null;
@@ -444,7 +459,63 @@ export function Lightbox({
   const isHidden = Boolean(info?.tags?.some((t) => t.name === "已隐藏"));
 
   useEffect(() => {
-    if (!slideshowPlaying) return;
+    const syncVisibility = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => document.removeEventListener("visibilitychange", syncVisibility);
+  }, []);
+
+  useEffect(() => {
+    if (!playing) return;
+    if (!navigator.wakeLock) {
+      showToast("当前环境无法保持屏幕常亮，请使用支持常亮的浏览器和 HTTPS");
+      return;
+    }
+    let cancelled = false;
+    let lock: WakeLockSentinel | undefined;
+    let retry: number | undefined;
+    const acquire = async () => {
+      try {
+        const sentinel = await navigator.wakeLock.request("screen");
+        if (cancelled) {
+          await sentinel.release();
+          return;
+        }
+        lock = sentinel;
+        sentinel.addEventListener("release", () => {
+          if (!cancelled && !document.hidden) retry = window.setTimeout(acquire, 2000);
+        }, { once: true });
+      } catch {
+        if (!cancelled && !document.hidden) showToast("系统未允许屏幕常亮，轮播将继续");
+      }
+    };
+    void acquire();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(retry);
+      void lock?.release().catch(() => {});
+    };
+  }, [playing]);
+
+  const startMusic = () => {
+    const audio = musicRef.current;
+    if (!audio?.paused) return;
+    audio.volume = 0.35;
+    void audio.play().catch((error) => {
+      if (error.name === "AbortError" || !musicRef.current) return;
+      setMusicEnabled(false);
+      showToast("音乐未能播放，可点音乐按钮重试");
+    });
+  };
+
+  useEffect(() => {
+    if (!playing || !musicEnabled || !canPlayMusic) return;
+    const audio = musicRef.current;
+    startMusic();
+    return () => audio?.pause();
+  }, [playing, musicEnabled, canPlayMusic]);
+
+  useEffect(() => {
+    if (!slideshowPlaying || !visible) return;
     if (photos.length <= 1) {
       setSlideshowPlaying(false);
       return;
@@ -458,7 +529,9 @@ export function Lightbox({
       }
     }, 3500);
     return () => window.clearInterval(timer);
-  }, [slideshowPlaying, index, photos.length, onChangeIndex]);
+  }, [slideshowPlaying, visible, index, photos.length, onChangeIndex]);
+
+  if (!photo) return null;
 
   const handleToggleFavorite = async () => {
     if (!photo || favBusy) return;
@@ -559,6 +632,7 @@ export function Lightbox({
       aria-modal="true"
       aria-label="照片预览"
     >
+      <audio ref={musicRef} src="/slideshow.mp3" preload="none" loop />
       {/* Top Bar */}
       <div className="lightbox__bar">
         <div className="lightbox__title-group">
@@ -622,15 +696,29 @@ export function Lightbox({
               type="button"
               className={`lb-btn ${slideshowPlaying ? "is-active" : ""}`}
               onClick={() => {
-                setSlideshowPlaying((p) => {
-                  const next = !p;
-                  if (next) setChromeVisible(false);
-                  return next;
-                });
+                if (!slideshowPlaying) {
+                  if (musicEnabled && canPlayMusic) startMusic();
+                  setChromeVisible(false);
+                }
+                setSlideshowPlaying(!slideshowPlaying);
               }}
               title={slideshowPlaying ? "暂停幻灯片" : "自动播放幻灯片"}
             >
               {slideshowPlaying ? <Pause size={15} /> : <Play size={15} />}
+            </button>
+          )}
+          {photos.length > 1 && (
+            <button
+              type="button"
+              className={`lb-btn ${musicEnabled ? "is-active" : ""}`}
+              aria-pressed={musicEnabled}
+              title={musicEnabled ? "关闭轮播音乐" : "开启轮播音乐"}
+              onClick={() => {
+                if (!musicEnabled && playing && canPlayMusic) startMusic();
+                setMusicEnabled(!musicEnabled);
+              }}
+            >
+              {musicEnabled ? <Music size={15} /> : <VolumeX size={15} />}
             </button>
           )}
 
@@ -1086,6 +1174,13 @@ export function Lightbox({
         )}
       </div>
 
+      {locations.length > 0 && (
+        <div className="lightbox__locations" aria-label="拍摄地点">
+          {locations.map(name => (
+            <span key={name}><MapPin size={13} aria-hidden />{name}</span>
+          ))}
+        </div>
+      )}
       {/* Filmstrip */}
       {photos.length > 1 && (
         <div className="lightbox__strip">

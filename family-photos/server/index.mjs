@@ -20,6 +20,7 @@ const MIME = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
+  ".mp3": "audio/mpeg",
   ".ico": "image/x-icon",
   ".json": "application/json; charset=utf-8",
   ".webmanifest": "application/manifest+json; charset=utf-8",
@@ -107,12 +108,33 @@ function serveStatic(req, res) {
     return;
   }
 
-  res.writeHead(200, {
+  const headers = {
     "Content-Type": MIME[ext] || "application/octet-stream",
     "Content-Length": stat.size,
     "Cache-Control": cacheControl,
     "Last-Modified": stat.mtime.toUTCString(),
-  });
+  };
+  if (ext === ".mp3") {
+    headers["Accept-Ranges"] = "bytes";
+    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "");
+    if (method === "GET" && range && (range[1] || range[2])) {
+      const start = range[1] ? Number(range[1]) : Math.max(0, stat.size - Number(range[2]));
+      const end = range[1] && range[2] ? Math.min(Number(range[2]), stat.size - 1) : stat.size - 1;
+      if (start > end) {
+        res.writeHead(416, { "Content-Range": `bytes */${stat.size}` });
+        res.end();
+        return;
+      }
+      res.writeHead(206, {
+        ...headers,
+        "Content-Length": end - start + 1,
+        "Content-Range": `bytes ${start}-${end}/${stat.size}`,
+      });
+      fs.createReadStream(fileToServe, { start, end }).pipe(res);
+      return;
+    }
+  }
+  res.writeHead(200, headers);
   if (method === "HEAD") {
     res.end();
     return;

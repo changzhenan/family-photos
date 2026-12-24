@@ -1842,6 +1842,33 @@ img, video {
   display: flex;
   align-items: center;
   gap: 8px;
+  overflow-x: auto;
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.lightbox__actions > * {
+  flex-shrink: 0;
+}
+
+.lightbox__locations {
+  display: flex;
+  flex-shrink: 0;
+  justify-content: safe center;
+  overflow-x: auto;
+  gap: 8px;
+  padding: 6px 12px max(8px, env(safe-area-inset-bottom));
+}
+
+.lightbox__locations span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-size: 13px;
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: var(--r-pill);
+  padding: 5px 10px;
 }
 
 .lb-btn {
@@ -2471,6 +2498,12 @@ img, video {
   .lightbox__bar {
     padding: calc(6px + env(safe-area-inset-top)) 12px 4px;
     gap: 8px;
+    flex-direction: column;
+    flex-shrink: 0;
+  }
+
+  .lightbox__title-group {
+    width: 100%;
   }
 
   .lightbox__date {
