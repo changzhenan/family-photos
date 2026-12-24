@@ -244,7 +244,7 @@ function resolveDupDbPath(config) {
   return DEFAULT_DUP_DB_CANDIDATES[0];
 }
 
-async function openDupDb(config) {
+async function openDupDb(config, writable = false) {
   const dbPath = resolveDupDbPath(config);
   if (!dbPath || !fs.existsSync(dbPath)) {
     return { available: false, reason: "index_not_found" };
@@ -253,17 +253,65 @@ async function openDupDb(config) {
   if (!sqlite || !sqlite.DatabaseSync) {
     return { available: false, reason: "node_sqlite_unavailable" };
   }
-  let entry = dupDbHandles.get(dbPath);
+  const handleKey = `${dbPath}:${writable ? "write" : "read"}`;
+  let entry = dupDbHandles.get(handleKey);
   if (!entry) {
     try {
-      const db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+      const db = new sqlite.DatabaseSync(dbPath, { readOnly: !writable });
+      db.exec("PRAGMA busy_timeout = 5000");
       entry = { db };
-      dupDbHandles.set(dbPath, entry);
+      dupDbHandles.set(handleKey, entry);
     } catch (err) {
       return { available: false, reason: "open_failed", error: err?.message || String(err) };
     }
   }
   return { available: true, db: entry.db, dbPath };
+}
+
+export async function removeDeletedFromDuplicateIndex(config, fileids) {
+  if (fileids.length === 0) return null;
+  const opened = await openDupDb(config, true);
+  if (!opened.available) {
+    return opened.reason === "index_not_found" ? null : "查重索引无法写入，请检查权限后重试";
+  }
+  const { db } = opened;
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    const affectedGroups = new Set();
+    const findGroups = db.prepare("SELECT group_id FROM dup_group_members WHERE fileid = ?");
+    const deleteMember = db.prepare("DELETE FROM dup_group_members WHERE fileid = ?");
+    const deleteHash = db.prepare("DELETE FROM photo_hash WHERE fileid = ?");
+    for (const fileid of fileids) {
+      for (const row of findGroups.all(fileid)) affectedGroups.add(row.group_id);
+      deleteMember.run(fileid);
+      deleteHash.run(fileid);
+    }
+    const members = db.prepare(
+      `SELECT m.fileid, h.size FROM dup_group_members m
+       JOIN photo_hash h ON h.fileid = m.fileid WHERE m.group_id = ?
+       ORDER BY m.is_best DESC, (h.width * h.height) DESC, h.size DESC, m.fileid`,
+    );
+    for (const groupId of affectedGroups) {
+      const remaining = members.all(groupId);
+      if (remaining.length < 2) {
+        db.prepare("DELETE FROM dup_group_members WHERE group_id = ?").run(groupId);
+        db.prepare("DELETE FROM dup_groups WHERE group_id = ?").run(groupId);
+        continue;
+      }
+      const bestFileId = remaining[0].fileid;
+      const reclaimableBytes = remaining.slice(1).reduce((total, item) => total + Number(item.size), 0);
+      db.prepare("UPDATE dup_group_members SET is_best = (fileid = ?) WHERE group_id = ?")
+        .run(bestFileId, groupId);
+      db.prepare(
+        "UPDATE dup_groups SET item_count = ?, reclaimable_bytes = ?, best_fileid = ? WHERE group_id = ?",
+      ).run(remaining.length, reclaimableBytes, bestFileId, groupId);
+    }
+    db.exec("COMMIT");
+    return null;
+  } catch {
+    if (db.isTransaction) db.exec("ROLLBACK");
+    return "照片已处理，但查重索引同步失败，请稍后重试";
+  }
 }
 
 /* ---------------- Tag -> FileIDs Resolver ---------------- */

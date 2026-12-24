@@ -19,3 +19,7 @@ certs/
 
 # 本地 OCR 搜索索引（含图片文字，请勿提交）
 family-photos/data/
+
+# Gemini App 文件桥（本地临时交接，不提交）
+.bridge/
+*.bridge.md

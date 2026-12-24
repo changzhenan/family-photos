@@ -161,6 +161,10 @@ export function UtilitiesView({
 
   const handleMergeGroup = async (group: DuplicateGroup) => {
     if (mergingGroupId) return;
+    if (!group.items.some((it) => it.fileid === group.bestFileId)) {
+      showToast("保留照片不在当前分组中，请刷新重复项目后重试");
+      return;
+    }
     const toDelete = group.items
       .filter((it) => it.fileid !== group.bestFileId)
       .map((it) => it.fileid);
@@ -168,30 +172,65 @@ export function UtilitiesView({
 
     setMergingGroupId(group.groupId);
     try {
-      const res = await batchDeletePhotos(toDelete);
-      if (res.succeeded.length > 0) {
+      const res = await batchDeletePhotos(toDelete, group.bestFileId);
+      const alreadyMissing = res.alreadyMissing ?? [];
+      const succeededIds = new Set([...res.succeeded, ...alreadyMissing]);
+      const remainingItems = group.items.filter((it) => !succeededIds.has(it.fileid));
+      const remainingBytes = remainingItems
+        .filter((it) => it.fileid !== group.bestFileId)
+        .reduce((total, it) => total + it.size, 0);
+      const complete = toDelete.every((fileid) => succeededIds.has(fileid));
+      if (succeededIds.size > 0) {
         invalidateDaysCache(false);
         invalidateTagsCache();
-        for (const fid of res.succeeded) onPhotoDeleted?.(fid);
-        setDupGroups((prev) => prev.filter((g) => g.groupId !== group.groupId));
+        for (const fid of succeededIds) onPhotoDeleted?.(fid);
+        setDupGroups((prev) =>
+          prev.flatMap((current) =>
+            current.groupId !== group.groupId
+              ? [current]
+              : complete
+                ? []
+                : [{
+                    ...current,
+                    items: remainingItems,
+                    itemCount: remainingItems.length,
+                    reclaimableBytes: remainingBytes,
+                  }],
+          ),
+        );
         setDupStatus((prev) =>
           prev
             ? {
                 ...prev,
-                totalGroups: Math.max(0, prev.totalGroups - 1),
-                reclaimableBytes: Math.max(0, prev.reclaimableBytes - group.reclaimableBytes),
+                totalGroups: Math.max(0, prev.totalGroups - (complete ? 1 : 0)),
+                reclaimableBytes: Math.max(
+                  0,
+                  prev.reclaimableBytes - Math.max(0, group.reclaimableBytes - remainingBytes),
+                ),
               }
             : prev,
         );
+      }
+      if (res.indexWarning) {
+        showToast(res.indexWarning);
+      } else if (complete) {
         showToast(
-          `已合并：保留画质最优 1 张，其余 ${res.succeeded.length} 张移入回收站`,
+          `已合并：保留 1 张，${res.succeeded.length} 张移入回收站` +
+          (alreadyMissing.length > 0 ? `，清除 ${alreadyMissing.length} 条失效记录` : ""),
         );
       } else {
-        showToast("合并失败，请稍后重试");
+        const reason = res.failed[0]?.error || "服务未返回具体原因，请刷新后重试";
+        showToast(
+          succeededIds.size > 0
+            ? `已处理 ${succeededIds.size} 项，剩余 ${toDelete.length - succeededIds.size} 项失败：${reason}`
+            : `合并失败：${reason}`,
+        );
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : "合并失败");
+      void fetchDuplicateGroups(dupKind, 80).then((res) => setDupGroups(res.groups)).catch(() => undefined);
     } finally {
+      void fetchDuplicatesStatus().then(setDupStatus).catch(() => undefined);
       setMergingGroupId(null);
     }
   };

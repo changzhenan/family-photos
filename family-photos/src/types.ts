@@ -111,6 +111,8 @@ export interface BatchTagUpdateResult {
   ok: boolean;
   succeeded: number[];
   failed: Array<{ fileid: number; error: string }>;
+  alreadyMissing?: number[];
+  indexWarning?: string | null;
 }
 
 export interface CoverTarget {

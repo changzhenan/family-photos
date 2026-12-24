@@ -296,7 +296,8 @@ function AppShell() {
     };
     if (window.history.state?.fpDrilldown) {
       setBootstrapDays(null);
-      setRoute(parentRoute);
+      // TagsView reads the parent history entry on mount. Wait for popstate.
+      if (cur.tab !== "tags") setRoute(parentRoute);
       window.history.back();
     } else {
       commitRoute(parentRoute, "replace");

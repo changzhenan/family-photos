@@ -1,4 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { groupTags } from "../lib/tagGroups";
+import { memo, useCallback, useEffect, useMemo, useRef, useLayoutEffect, useState } from "react";
 import {
   Check,
   Image as ImageIcon,
@@ -381,6 +382,7 @@ const TagCard = memo(function TagCard({
     <button
       type="button"
       className="photo-overlay-card"
+      data-tag-id={tag.id}
       onTouchStart={lp.onTouchStart}
       onTouchMove={lp.onTouchMove}
       onTouchEnd={lp.onTouchEnd}
@@ -415,14 +417,25 @@ const TagCard = memo(function TagCard({
   );
 });
 
+type TagListPosition = {
+  expanded: string[];
+  query: string;
+  columns: number;
+  id: TagCluster["id"];
+  top?: number;
+  scrollY: number;
+};
+
 export function TagsView({
-  onSelect,
+  onSelect: openTag,
 }: {
   onSelect: (tag: TagCluster) => void;
 }) {
   const cached = getCachedTags();
   const [tags, setTags] = useState<TagCluster[]>(() => cached ?? []);
-  const [query, setQuery] = useState("");
+  const [saved] = useState<TagListPosition | undefined>(() => window.history.state?.tagList);
+  const pendingPosition = useRef(saved);
+  const [query, setQuery] = useState(saved?.query ?? "");
   const [loading, setLoading] = useState(() => cached === null);
   const [error, setError] = useState<string | null>(null);
   const [dedupCovers, setDedupCovers] = useState<Record<string, ResolvedTagCover>>({});
@@ -543,6 +556,111 @@ export function TagsView({
     if (!q) return tags;
     return tags.filter((t) => t.name.toLowerCase().includes(q));
   }, [tags, query]);
+
+  const groups = useMemo(() => groupTags(filtered), [filtered]);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [columns, setColumns] = useState(saved?.columns ?? 2);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(saved?.expanded));
+  const [active, setActive] = useState("");
+  const searching = Boolean(query.trim());
+  const indexRef = useRef<HTMLElement>(null);
+  const hideIndexTimer = useRef<number | undefined>(undefined);
+  const revealIndex = useCallback((opacity: number) => {
+    const nav = indexRef.current;
+    if (!nav) return;
+    nav.style.setProperty("--index-opacity", opacity.toFixed(3));
+    nav.classList.add("is-visible");
+    window.clearTimeout(hideIndexTimer.current);
+    hideIndexTimer.current = window.setTimeout(() => nav.classList.remove("is-visible"), 1500);
+  }, []);
+  const showIndex = useCallback(() => revealIndex(1), [revealIndex]);
+
+  useEffect(() => {
+    let lastY = window.scrollY;
+    let lastTime = performance.now();
+    let speed = 0;
+    const onScroll = () => {
+      const now = performance.now();
+      const elapsed = now - lastTime;
+      const distance = Math.abs(window.scrollY - lastY);
+      if (elapsed > 160) speed = 0;
+      // Smooth CSS pixels per millisecond independently of the display refresh rate.
+      const dt = elapsed > 160 ? 16 : Math.max(4, elapsed);
+      const sample = Math.min(distance / dt, 3);
+      speed += (sample - speed) * (1 - Math.exp(-dt / 70));
+      lastY = window.scrollY;
+      lastTime = now;
+      revealIndex(0.28 + 0.72 * Math.min(speed / 2, 1));
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.clearTimeout(hideIndexTimer.current);
+    };
+  }, [revealIndex]);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const grid = list?.querySelector<HTMLElement>(".photo-card-grid");
+    if (!list || !grid) return;
+    const sections = Array.from(list.querySelectorAll<HTMLElement>(".tag-group"));
+    let offsets: number[] = [];
+    const updateActive = () => {
+      const atEnd = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
+      let index = 0;
+      for (let i = 1; i < sections.length; i++) {
+        if (offsets[i] > window.scrollY + 100) break;
+        index = i;
+      }
+      setActive(groups[atEnd ? groups.length - 1 : index][0]);
+    };
+    const measure = () => {
+      offsets = sections.map(section => section.getBoundingClientRect().top + window.scrollY);
+      // Read the resolved tracks so the four-row limit follows the CSS breakpoints.
+      setColumns(getComputedStyle(grid).gridTemplateColumns.split(/\s+/).length);
+      updateActive();
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(grid);
+    observer.observe(list);
+    window.addEventListener("scroll", updateActive, { passive: true });
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("scroll", updateActive);
+    };
+  }, [groups, loading, error]);
+
+  const onSelect = useCallback((tag: TagCluster) => {
+    const card = listRef.current?.querySelector<HTMLElement>(`[data-tag-id="${tag.id}"]`);
+    const tagList: TagListPosition = {
+      expanded: [...expanded], query, columns, id: tag.id,
+      top: card?.getBoundingClientRect().top,
+      scrollY: window.scrollY,
+    };
+    window.history.replaceState({ ...window.history.state, tagList }, "");
+    openTag(tag);
+  }, [expanded, query, columns, openTag]);
+
+  useLayoutEffect(() => {
+    const position = pendingPosition.current;
+    const list = listRef.current;
+    const grid = list?.querySelector<HTMLElement>(".photo-card-grid");
+    if (!position || !list || !grid || loading) return;
+    // Wait for the responsive grid to finish the four-row layout.
+    if (getComputedStyle(grid).gridTemplateColumns.split(/\s+/).length !== columns) return;
+    const card = list.querySelector<HTMLElement>(`[data-tag-id="${position.id}"]`);
+    const top = card && position.top !== undefined
+      ? window.scrollY + card.getBoundingClientRect().top - position.top
+      : position.scrollY;
+    window.scrollTo({ top, behavior: "instant" });
+    pendingPosition.current = undefined;
+  }, [columns, groups, loading]);
+
+  function jumpToGroup(index: number) {
+    listRef.current?.children[index]?.scrollIntoView({ block: "start" });
+  }
+
 
   const handleLongPressTag = useCallback(
     (tag: TagCluster, coverId: number | null, coverEtag: string | null) => {
@@ -701,28 +819,85 @@ export function TagsView({
         </div>
       )}
 
-      {!error && !loading && filtered.length > 0 && (
-        <div className="photo-card-grid">
-          {filtered.slice(0, 120).map((tag) => {
-            const assigned = dedupCovers[tag.name];
-            const effectiveCoverId = tag.cover ?? assigned?.fileid ?? null;
-            const effectiveCoverEtag = tag.cover ? tag.cover_etag : assigned?.etag ?? tag.cover_etag;
-            const isWaitingDedup = !tag.cover && pendingDedup.has(tag.name) && !assigned;
-
-            return (
-              <TagCard
-                key={tag.id}
-                tag={tag}
-                effectiveCoverId={effectiveCoverId}
-                effectiveCoverEtag={effectiveCoverEtag}
-                isWaitingDedup={isWaitingDedup}
-                onSelect={onSelect}
-                onLongPress={handleLongPressTag}
-              />
-            );
-          })}
-        </div>
+      {!error && !loading && groups.length > 1 && (
+        <nav ref={indexRef} className="tag-index" aria-label="快速选择标签分类"
+          style={{
+            "--index-count": groups.length,
+            "--index-position": Math.max(0, groups.findIndex(([title]) => title === active)),
+          } as React.CSSProperties}
+          onScroll={showIndex}
+          onPointerUp={showIndex}
+          onPointerCancel={showIndex}
+          onPointerDown={event => {
+            if (event.button !== 0 || event.currentTarget.scrollHeight > event.currentTarget.clientHeight) return;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            const button = (event.target as Element).closest("button");
+            if (button) jumpToGroup(Number(button.dataset.index));
+          }}
+          onPointerMove={event => {
+            if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+            const buttons = event.currentTarget.children;
+            const rect = event.currentTarget.getBoundingClientRect();
+            const index = Math.floor((event.clientY - rect.top) / rect.height * buttons.length);
+            if (index >= 0 && index < buttons.length) jumpToGroup(index);
+          }}
+        >
+          {groups.map(([title], index) => (
+            <button key={title} data-index={index} aria-label={title} title={title}
+              aria-current={active === title ? "location" : undefined}
+              onClick={event => { if (!event.detail || event.currentTarget.parentElement!.scrollHeight > event.currentTarget.parentElement!.clientHeight) jumpToGroup(index); }}>
+              {title === "人物关系与回忆" ? "回忆" : title === "跨城市" ? "跨城" : title === "整理与资料" ? "整理" : title}
+            </button>
+          ))}
+        </nav>
       )}
+      <div ref={listRef}>
+        {!error && !loading && groups.map(([title, items], index) => {
+          const limit = columns * 4;
+          const open = expanded.has(title);
+          const canCollapse = !searching && items.length > limit;
+          const visible = canCollapse && !open ? items.slice(0, limit) : items;
+          return (
+              <section className="tag-group" key={title}>
+                <h3>{title} <span className="discover-count tnum">{items.length}</span></h3>
+                <div className="photo-card-grid" id={`tag-grid-${index}`}>
+                  {visible.map((tag) => {
+                    const assigned = dedupCovers[tag.name];
+                    const effectiveCoverId = tag.cover ?? assigned?.fileid ?? null;
+                    const effectiveCoverEtag = tag.cover ? tag.cover_etag : assigned?.etag ?? tag.cover_etag;
+                    const isWaitingDedup = !tag.cover && pendingDedup.has(tag.name) && !assigned;
+
+                    return (
+                      <TagCard
+                        key={tag.id}
+                        tag={tag}
+                        effectiveCoverId={effectiveCoverId}
+                        effectiveCoverEtag={effectiveCoverEtag}
+                        isWaitingDedup={isWaitingDedup}
+                        onSelect={onSelect}
+                        onLongPress={handleLongPressTag}
+                      />
+                    );
+                  })}
+                </div>
+                {canCollapse && (
+                  <button className="tag-toggle" aria-expanded={open} aria-controls={`tag-grid-${index}`}
+                    onClick={() => {
+                      setExpanded(previous => {
+                        const next = new Set(previous);
+                        if (open) next.delete(title);
+                        else next.add(title);
+                        return next;
+                      });
+                      if (open) jumpToGroup(index);
+                    }}>
+                    {open ? "收起" : `展开剩余 ${items.length - limit} 个标签`}
+                  </button>
+                )}
+              </section>
+          );
+        })}
+      </div>
 
       {/* Long-Press / Right-Click iOS Context Menu for Tags */}
       <ContextActionMenu

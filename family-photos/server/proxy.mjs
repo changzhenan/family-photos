@@ -5,7 +5,7 @@ import https from "node:https";
 import path from "node:path";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { handleFeatureRequest, invalidateFeatureCaches } from "./features.mjs";
+import { handleFeatureRequest, invalidateFeatureCaches, removeDeletedFromDuplicateIndex } from "./features.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SESSION_COOKIE = "fp_session";
@@ -819,6 +819,21 @@ function extractUpstreamError(res, fallback) {
   }
 }
 
+async function isConfirmedMissingPhoto(response, fileid, auth, config) {
+  const missingMessage = new RegExp(`^file not found(?: \\(${fileid}\\))?[.!]?$`, "i");
+  const isFileNotFound = (result) =>
+    result.status === 404 &&
+    missingMessage.test(String(extractUpstreamError(result, "")).trim());
+  if (!isFileNotFound(response)) return false;
+  const info = await ncRequest(
+    config.ncUrl,
+    auth.authHeader,
+    "GET",
+    `/apps/memories/api/image/info/${fileid}`,
+  );
+  return isFileNotFound(info);
+}
+
 async function handleManageRequest(req, res, pathname, auth, config) {
   // 1. GET /api/manage/tags/all — list all system tags (including newly created 0-photo tags)
   if (pathname === "/api/manage/tags/all" && req.method === "GET") {
@@ -1155,7 +1170,8 @@ async function handleManageRequest(req, res, pathname, auth, config) {
       if (delRes.status >= 200 && delRes.status < 300) {
         thumbCache.deleteByPrefix(`${auth.user.id}:${fileid}:`);
         invalidateFeatureCaches(auth.user.id);
-        sendJson(res, 200, { ok: true, fileid }, {}, req);
+        const indexWarning = await removeDeletedFromDuplicateIndex(config, [fileid]);
+        sendJson(res, 200, { ok: true, fileid, indexWarning }, {}, req);
         return true;
       }
       sendJson(
@@ -1185,7 +1201,28 @@ async function handleManageRequest(req, res, pathname, auth, config) {
         return true;
       }
 
+      if (body.retainedFileId !== undefined) {
+        const retainedFileId = Number(body.retainedFileId);
+        if (!Number.isSafeInteger(retainedFileId) || retainedFileId <= 0 || fileids.includes(retainedFileId)) {
+          sendJson(res, 400, { error: "保留照片参数无效" }, {}, req);
+          return true;
+        }
+        const retained = await ncRequest(
+          config.ncUrl, auth.authHeader, "GET", `/apps/memories/api/image/info/${retainedFileId}`,
+        );
+        if (retained.status < 200 || retained.status >= 300) {
+          if (await isConfirmedMissingPhoto(retained, retainedFileId, auth, config)) {
+            const indexWarning = await removeDeletedFromDuplicateIndex(config, [retainedFileId]);
+            sendJson(res, 409, { error: indexWarning || "原保留照片已不存在，索引已更新，请刷新重复项目后重试" }, {}, req);
+          } else {
+            sendJson(res, 409, { error: "无法确认保留照片存在，本次未执行合并，请稍后重试" }, {}, req);
+          }
+          return true;
+        }
+      }
+
       const succeeded = [];
+      const alreadyMissing = [];
       const failed = [];
       await runWithConcurrency(fileids, 4, async (fileid) => {
         try {
@@ -1198,6 +1235,9 @@ async function handleManageRequest(req, res, pathname, auth, config) {
           if (r.status >= 200 && r.status < 300) {
             thumbCache.deleteByPrefix(`${auth.user.id}:${fileid}:`);
             succeeded.push(fileid);
+          } else if (body.retainedFileId !== undefined && await isConfirmedMissingPhoto(r, fileid, auth, config)) {
+            thumbCache.deleteByPrefix(`${auth.user.id}:${fileid}:`);
+            alreadyMissing.push(fileid);
           } else {
             failed.push({
               fileid,
@@ -1209,8 +1249,10 @@ async function handleManageRequest(req, res, pathname, auth, config) {
         }
       });
 
-      if (succeeded.length > 0) invalidateFeatureCaches(auth.user.id);
-      sendJson(res, 200, { ok: failed.length === 0, succeeded, failed }, {}, req);
+      const removed = [...succeeded, ...alreadyMissing];
+      const indexWarning = await removeDeletedFromDuplicateIndex(config, removed);
+      if (removed.length > 0) invalidateFeatureCaches(auth.user.id);
+      sendJson(res, 200, { ok: failed.length === 0, succeeded, alreadyMissing, failed, indexWarning }, {}, req);
     } catch (err) {
       sendJson(res, 400, { error: err.message || "批量删除照片失败" }, {}, req);
     }

@@ -342,11 +342,11 @@ export function deletePhoto(fileid: number): Promise<{ ok: boolean; fileid: numb
   });
 }
 
-export function batchDeletePhotos(fileids: number[]): Promise<BatchTagUpdateResult> {
+export function batchDeletePhotos(fileids: number[], retainedFileId?: number): Promise<BatchTagUpdateResult> {
   return fetchJson<BatchTagUpdateResult>("/api/manage/photos/delete/batch", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ fileids }),
+    body: JSON.stringify({ fileids, retainedFileId }),
   });
 }
 
