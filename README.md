@@ -10,9 +10,29 @@
 
 ## 预览截图
 
-> 以下界面截图使用模拟示例数据，照片与人物头像采用公开图库的实拍素材，不含作者的私人相册数据。素材来源见 [截图说明](docs/screenshots/README.md)。
+### 移动端预览（浅色主题 · PWA）
+
+以下为移动端功能示意，部分界面来自开发中的版本。照片和头像由 AI 生成，日期、数量、搜索结果和照片点位均为模拟数据。地图使用高德地图厦门底图。画面搜索与 OCR 需要分别配置索引。
+
+**图库**　拖动年份条、按年月跳转、跨天连续多选
+
+![图库时间线、年月选择面板和「选择到这里」批量操作](docs/mobile-preview/timeline.png)
+
+**搜索与地图**　按画面和文字查找照片，从厦门全景放大到白城沙滩
+
+![风筝的画面匹配和文字识别结果，以及高德地图的两档缩放](docs/mobile-preview/search_map.png)
+
+**相簿**　按人物、合照标签和城市下的景点浏览
+
+![人物头像、父女与全家福标签，以及厦门和大理的景点分组](docs/mobile-preview/albums.png)
+
+**回忆与大图**　查看往年今日、旅程和热门足迹，打开幻灯片轮播
+
+![往年今日和旅程、热门足迹与大图轮播](docs/mobile-preview/memories.png)
 
 ### 桌面端预览
+
+桌面端使用模拟数据和公开图库素材，详见[截图说明](docs/screenshots/README.md)。
 
 | 时间线 | 照片地图 |
 | --- | --- |
@@ -21,12 +41,6 @@
 | 精选回忆 | 人物与标签 |
 | --- | --- |
 | ![精选回忆](docs/screenshots/explore.png) | ![人物与标签](docs/screenshots/people.png) |
-
-### 移动端预览（浅色主题 · PWA）
-
-| 移动端时间线 | 移动端照片地图 | 移动端精选回忆 |
-| :---: | :---: | :---: |
-| <img src="docs/screenshots/mobile-timeline.png" width="240" alt="移动端时间线"> | <img src="docs/screenshots/mobile-map.png" width="240" alt="移动端照片地图"> | <img src="docs/screenshots/mobile-explore.png" width="240" alt="移动端精选回忆"> |
 
 ## 功能特性
 
@@ -58,7 +72,8 @@
 ├── LICENSE
 ├── docs/
 │   ├── SELF_HOSTING.md         # 完整自托管部署、AI 打标与远程访问指南
-│   └── screenshots/            # README 预览截图（模拟数据与实拍素材）
+│   ├── mobile-preview/         # 移动端功能示意（AI 照片与模拟数据）
+│   └── screenshots/            # 桌面端预览及早期截图
 └── family-photos/
     ├── index.html
     ├── package.json
