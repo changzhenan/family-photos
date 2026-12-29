@@ -1,0 +1,13 @@
+{
+  "url": "http://127.0.0.1:8080",
+  "user": "",
+  "folder": "Photos",
+  "people": {"A": "成员甲", "B": "成员乙"},
+  "relations": [{"members": ["A", "B"], "tag": "亲子"}],
+  "threshold": 0.45,
+  "places": [],
+  "folders": {"旅行": "旅行回忆"},
+  "periods": [],
+  "model": "qwen3-vl:4b",
+  "confidence": 0.9
+}

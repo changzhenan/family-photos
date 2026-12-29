@@ -10,6 +10,7 @@ dist/
 !.env.example
 certs/
 .sessions.json
+.sessions.json.*.tmp
 *.pem
 *.key
 
@@ -23,3 +24,19 @@ family-photos/data/
 # Gemini App 文件桥（本地临时交接，不提交）
 .bridge/
 *.bridge.md
+
+# 私有工具、运行数据、人脸样本与本地配置
+/ai-tagger/
+/小红书/
+/ai-tools/.venv/
+/ai-tools/runtime/
+/ai-tools/config.local.json
+__pycache__/
+*.py[cod]
+*.db
+*.db-*
+*.sqlite*
+*.onnx
+*.npz
+*.npy
+*.local.json

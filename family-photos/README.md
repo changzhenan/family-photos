@@ -6,6 +6,10 @@
 
 完整项目说明、环境变量、部署与自托管教程见仓库根目录 [README.md](../README.md) 和 [docs/SELF_HOSTING.md](../docs/SELF_HOSTING.md)。
 
+## 可选的本地识别
+
+[智能相册工具](../ai-tools/README.md)提供 SigLIP 2 画面搜索、离线 OCR、重复照片索引、家庭关系与地点规则，以及文档分类。工具单独安装，默认仅读照片和生成本地结果。Web 端的永久删除和清空回收站无法撤销，谨慎配置免登录。
+
 ## 设计原则
 
 - **零侵入、完全独立**：不修改 Nextcloud / Memories / MariaDB / Caddy 的任何文件与配置。
@@ -17,22 +21,22 @@
 ## 前置要求
 
 - 已运行的 Nextcloud + Memories（照片已完成索引）
-- Node.js 20 LTS 或更新版本
+- Node.js 24 LTS
 
 ## 快速启动
 
 ```bash
 # 1. 安装依赖
-npm install
+npm ci
 
 # 2. 准备配置
-cp .env.example .env.local
+cp -n .env.example .env.local
 # 编辑 .env.local：设置 NC_URL（可选 NC_USERNAME / NC_PASSWORD）
 
 # 3. 构建前端
 npm run build
 
-# 4. 启动常驻预览服务（默认监听 0.0.0.0:4180）
+# 4. 启动常驻预览服务（默认监听 127.0.0.1:4180）
 npm start
 ```
 
@@ -50,7 +54,7 @@ npm run dev:lan  # 局域网访问（0.0.0.0:5180）
 - `NC_URL`：本机 Nextcloud 地址，默认 `http://127.0.0.1:8080`
 - `NC_ADMIN_URL`（可选）：服务端 `/api/auth/session` 返回的原 Nextcloud 地址，默认 `http://localhost:8080/apps/memories`
 - `NC_USERNAME` / `NC_PASSWORD`（可选）：留空时页面展示 Apple 风格登录页（登录后浏览器记住 30 天）；若希望局域网内家人免登录直接浏览，可填写 Nextcloud 账号与专用应用密码。
-- `HOST`：生产服务监听地址，默认 `0.0.0.0`
+- `HOST`：生产服务监听地址，默认 `127.0.0.1`
 - `PORT`：生产预览服务端口，默认 `4180`
 - `HTTPS=0`：禁用 HTTPS（未提供 `certs/` 证书时默认使用 HTTP）
 

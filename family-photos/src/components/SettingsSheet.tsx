@@ -1,7 +1,8 @@
-import { useEffect } from "react";
-import { LogOut, Monitor, Moon, Sun, User } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ChevronRight, Link2, LogOut, Monitor, Moon, Sun, User } from "lucide-react";
 import { useTheme, type ThemePreference } from "../lib/theme";
 import type { SessionState } from "../types";
+import { ShareManagerSheet } from "./ShareManagerSheet";
 
 interface SettingsSheetProps {
   open: boolean;
@@ -18,6 +19,7 @@ const APPEARANCE_OPTIONS: Array<{ value: ThemePreference; label: string; icon: t
 
 export function SettingsSheet({ open, session, onClose, onLogout }: SettingsSheetProps) {
   const { preference, setPreference } = useTheme();
+  const [sharesOpen, setSharesOpen] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -84,6 +86,25 @@ export function SettingsSheet({ open, session, onClose, onLogout }: SettingsShee
             </div>
           </div>
 
+          {/* Share Links Management */}
+          <div className="ios-sheet__section">
+            <div className="ios-sheet__section-label">分享管理</div>
+            <div className="ios-sheet__card ios-sheet__list">
+              <button
+                type="button"
+                className="ios-sheet__action"
+                style={{ justifyContent: "space-between", width: "100%" }}
+                onClick={() => setSharesOpen(true)}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  <Link2 size={16} />
+                  <span>管理已分享的公开链接</span>
+                </span>
+                <ChevronRight size={16} style={{ opacity: 0.45 }} />
+              </button>
+            </div>
+          </div>
+
           {/* Account Section */}
           <div className="ios-sheet__section">
             <div className="ios-sheet__section-label">账号</div>
@@ -118,6 +139,7 @@ export function SettingsSheet({ open, session, onClose, onLogout }: SettingsShee
           </div>
         </div>
       </div>
+      <ShareManagerSheet open={sharesOpen} onClose={() => setSharesOpen(false)} />
     </div>
   );
 }

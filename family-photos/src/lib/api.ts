@@ -10,6 +10,8 @@ import type {
   MapCluster,
   OcrSearchResponse,
   OcrStatus,
+  SemanticSearchResponse,
+  SemanticStatus,
   PersonCluster,
   PhotoInfo,
   PhotoItem,
@@ -18,6 +20,7 @@ import type {
   PlaceCluster,
   PlaceInsight,
   SessionState,
+  ShareLinkItem,
   ShareLinkResult,
   SystemTagItem,
   TagCluster,
@@ -34,6 +37,12 @@ export class ApiError extends Error {
   }
 }
 
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(fn: (() => void) | null): void {
+  unauthorizedHandler = fn;
+}
+
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: "same-origin",
@@ -44,6 +53,9 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
     },
   });
   if (!res.ok) {
+    if (res.status === 401 && !url.startsWith("/api/auth/")) {
+      unauthorizedHandler?.();
+    }
     let msg = `请求失败 (${res.status})`;
     try {
       const body = (await res.json()) as { error?: string; message?: string };
@@ -257,6 +269,21 @@ export function searchOcr(
   return fetchJson<OcrSearchResponse>(`/api/ocr/search?${qs.toString()}`, { signal });
 }
 
+/* ---------------- Semantic Visual Search ---------------- */
+
+export function fetchSemanticStatus(signal?: AbortSignal): Promise<SemanticStatus> {
+  return fetchJson<SemanticStatus>("/api/semantic/status", { signal });
+}
+
+export function searchSemantic(
+  query: string,
+  signal?: AbortSignal,
+  limit = 60,
+): Promise<SemanticSearchResponse> {
+  const qs = new URLSearchParams({ q: query, limit: String(limit) });
+  return fetchJson<SemanticSearchResponse>(`/api/semantic/search?${qs.toString()}`, { signal });
+}
+
 /* ---------------- Tag, Cover & Photo Management APIs ---------------- */
 
 export function fetchAllSystemTags(signal?: AbortSignal): Promise<SystemTagItem[]> {
@@ -451,4 +478,35 @@ export function fetchDuplicateGroups(
   signal?: AbortSignal,
 ): Promise<{ available: boolean; reason?: string; groups: DuplicateGroup[] }> {
   return fetchJson(`/api/duplicates/groups?kind=${kind}&limit=${limit}`, { signal });
+}
+
+export function fetchShareLinks(
+  signal?: AbortSignal,
+): Promise<{ items: ShareLinkItem[]; total: number }> {
+  return fetchJson("/api/manage/shares", { signal });
+}
+
+export function revokeShareLink(id: string): Promise<{ ok: boolean; id: string }> {
+  return fetchJson(`/api/manage/shares/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export function permanentlyDeleteTrashItems(
+  hrefs: string[],
+): Promise<{ ok: boolean; succeeded: string[]; failed: Array<{ href: string; error: string }> }> {
+  return fetchJson("/api/manage/trash/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hrefs }),
+  });
+}
+
+export function renamePersonCluster(
+  id: number,
+  name: string,
+): Promise<{ ok: boolean; id: number; name: string }> {
+  return fetchJson(`/api/manage/people/${id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
 }

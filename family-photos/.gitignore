@@ -10,6 +10,7 @@ dist/
 !.env.example
 certs/
 .sessions.json
+server/tag-cities.local.json
 *.pem
 *.key
 

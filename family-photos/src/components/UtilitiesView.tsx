@@ -22,6 +22,7 @@ import {
   fetchDuplicatesStatus,
   fetchTags,
   fetchTrashItems,
+  permanentlyDeleteTrashItems,
   restoreTrashItems,
   thumbUrl,
   trashPreviewUrl,
@@ -49,6 +50,7 @@ import { TimelineView } from "./TimelineView";
 
 interface UtilitiesViewProps {
   section: UtilitySection;
+  removedFileIds?: Set<number>;
   onChangeSection: (next: UtilitySection) => void;
   onBack: () => void;
   onOpenTagName: (tagName: string, title?: string) => void;
@@ -67,6 +69,7 @@ const SPECIAL_UTILITY_TAGS = [
 
 export function UtilitiesView({
   section,
+  removedFileIds,
   onChangeSection,
   onBack,
   onOpenTagName,
@@ -80,6 +83,8 @@ export function UtilitiesView({
   const [dupKind, setDupKind] = useState<"all" | "exact" | "similar">("all");
   const [dupLoading, setDupLoading] = useState(false);
   const [mergingGroupId, setMergingGroupId] = useState<string | null>(null);
+  const [keptByGroup, setKeptByGroup] = useState<Record<string, number>>({});
+  const [trashPreviewItem, setTrashPreviewItem] = useState<TrashPhotoItem | null>(null);
 
   const [trashItems, setTrashItems] = useState<TrashPhotoItem[]>([]);
   const [trashLoading, setTrashLoading] = useState(false);
@@ -161,23 +166,33 @@ export function UtilitiesView({
 
   const handleMergeGroup = async (group: DuplicateGroup) => {
     if (mergingGroupId) return;
-    if (!group.items.some((it) => it.fileid === group.bestFileId)) {
+    const retainedId = keptByGroup[group.groupId] ?? group.bestFileId;
+    if (!group.items.some((it) => it.fileid === retainedId)) {
       showToast("保留照片不在当前分组中，请刷新重复项目后重试");
       return;
     }
     const toDelete = group.items
-      .filter((it) => it.fileid !== group.bestFileId)
+      .filter((it) => it.fileid !== retainedId)
       .map((it) => it.fileid);
     if (toDelete.length === 0) return;
 
+    const keptItem = group.items.find((it) => it.fileid === retainedId);
+    if (
+      !window.confirm(
+        `确认保留「${keptItem?.basename || "选中照片"}」，并将其余 ${toDelete.length} 张移入「最近删除」回收站吗？`,
+      )
+    ) {
+      return;
+    }
+
     setMergingGroupId(group.groupId);
     try {
-      const res = await batchDeletePhotos(toDelete, group.bestFileId);
+      const res = await batchDeletePhotos(toDelete, retainedId);
       const alreadyMissing = res.alreadyMissing ?? [];
       const succeededIds = new Set([...res.succeeded, ...alreadyMissing]);
       const remainingItems = group.items.filter((it) => !succeededIds.has(it.fileid));
       const remainingBytes = remainingItems
-        .filter((it) => it.fileid !== group.bestFileId)
+        .filter((it) => it.fileid !== retainedId)
         .reduce((total, it) => total + it.size, 0);
       const complete = toDelete.every((fileid) => succeededIds.has(fileid));
       if (succeededIds.size > 0) {
@@ -394,6 +409,7 @@ export function UtilitiesView({
                 type="button"
                 className="pill-mini-btn"
                 onClick={() => {
+                  if (!window.confirm("确认清除已隐藏相册的访问密码吗？")) return;
                   clearHiddenPin();
                   setPinConfigured(false);
                   showToast("已清除本机隐私锁密码");
@@ -408,6 +424,7 @@ export function UtilitiesView({
           title="已隐藏"
           subtitle="隐私保护相册"
           filter={{ tags: "已隐藏" }}
+          removedFileIds={removedFileIds}
           onBack={() => onChangeSection("hub")}
           onOpenPhoto={onOpenPhoto}
           onOpenSettings={onOpenSettings}
@@ -450,10 +467,7 @@ export function UtilitiesView({
               <Copy size={26} strokeWidth={1.6} />
             </div>
             <h3>尚未生成查重索引</h3>
-            <p>在 Mac 上运行一次离线查重脚本（只读原图，不修改文件），即可在这里一键合并重复与连拍照片：</p>
-            <p className="search-empty__hint">
-              <code>python3 ai-tagger/duplicate_index.py</code>
-            </p>
+            <p>完成离线查重扫描后，即可在这里一键识别并合并重复照片与连拍照片（只读原图，不修改原始文件）。</p>
           </div>
         ) : dupLoading ? (
           <div className="empty-state">
@@ -511,29 +525,46 @@ export function UtilitiesView({
                     </button>
                   </div>
                   <div className="dup-group-grid">
-                    {group.items.map((it, idx) => (
-                      <button
-                        key={it.fileid}
-                        type="button"
-                        className={`dup-item ${it.isBest ? "dup-item--best" : ""}`}
-                        onClick={() => onOpenPhoto(photosForLb, idx)}
-                      >
-                        <div className="dup-item__thumb">
-                          <img
-                            src={thumbUrl(it.fileid, it.etag, 256, true)}
-                            alt={it.basename}
-                            loading="lazy"
-                          />
-                          {it.isBest && <span className="dup-item__keep">建议保留</span>}
-                        </div>
-                        <div className="dup-item__info tnum">
-                          <div className="dup-item__name">{it.basename}</div>
-                          <div className="dup-item__spec">
-                            {it.w}×{it.h} · {formatBytes(it.size)}
+                    {group.items.map((it, idx) => {
+                      const activeKeptId = keptByGroup[group.groupId] ?? group.bestFileId;
+                      const isKept = it.fileid === activeKeptId;
+                      return (
+                        <div key={it.fileid} className={`dup-item ${isKept ? "dup-item--best" : ""}`}>
+                          <button
+                            type="button"
+                            className="dup-item__thumb"
+                            style={{ border: 0, padding: 0, width: "100%", cursor: "pointer" }}
+                            onClick={() => onOpenPhoto(photosForLb, idx)}
+                            title="点击查看大图对比"
+                          >
+                            <img
+                              src={thumbUrl(it.fileid, it.etag, 256, true)}
+                              alt={it.basename}
+                              loading="lazy"
+                            />
+                            {isKept && <span className="dup-item__keep">保留此张</span>}
+                          </button>
+                          <div className="dup-item__info tnum">
+                            <div className="dup-item__name">{it.basename}</div>
+                            <div className="dup-item__spec">
+                              {it.w}×{it.h} · {formatBytes(it.size)}
+                            </div>
+                            {!isKept && (
+                              <button
+                                type="button"
+                                className="pill-mini-btn"
+                                style={{ marginTop: 6, width: "100%", justifyContent: "center", fontSize: 11 }}
+                                onClick={() =>
+                                  setKeptByGroup((prev) => ({ ...prev, [group.groupId]: it.fileid }))
+                                }
+                              >
+                                改留这张
+                              </button>
+                            )}
                           </div>
                         </div>
-                      </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 </section>
               );
@@ -561,15 +592,47 @@ export function UtilitiesView({
           onBack={() => onChangeSection("hub")}
           onOpenSettings={onOpenSettings}
           rightAction={
-            trashItems.length > 1 ? (
-              <button
-                type="button"
-                className="pill-mini-btn"
-                disabled={restoringHref !== null}
-                onClick={() => void handleRestoreAllTrash()}
-              >
-                <RotateCcw size={13} /> 全部恢复
-              </button>
+            trashItems.length > 0 ? (
+              <div style={{ display: "flex", gap: 6 }}>
+                {trashItems.length > 1 && (
+                  <button
+                    type="button"
+                    className="pill-mini-btn"
+                    disabled={restoringHref !== null}
+                    onClick={() => void handleRestoreAllTrash()}
+                  >
+                    <RotateCcw size={13} /> 全部恢复
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="pill-mini-btn"
+                  style={{ color: "var(--destructive)" }}
+                  disabled={restoringHref !== null}
+                  onClick={async () => {
+                    if (
+                      !window.confirm(
+                        `确认永久清空回收站中的全部 ${trashItems.length} 项吗？此操作不可恢复！`,
+                      )
+                    ) {
+                      return;
+                    }
+                    setRestoringHref("__all__");
+                    try {
+                      const res = await permanentlyDeleteTrashItems(trashItems.map((t) => t.href));
+                      const delSet = new Set(res.succeeded);
+                      setTrashItems((prev) => prev.filter((t) => !delSet.has(t.href)));
+                      showToast(`已永久删除 ${res.succeeded.length} 项`);
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : "清空回收站失败");
+                    } finally {
+                      setRestoringHref(null);
+                    }
+                  }}
+                >
+                  <Trash2 size={13} /> 清空
+                </button>
+              </div>
             ) : undefined
           }
         />
@@ -577,7 +640,7 @@ export function UtilitiesView({
         {trashLoading ? (
           <div className="empty-state">
             <Loader2 size={24} className="spin" />
-            <p>正在读取 Nextcloud 回收站…</p>
+            <p>正在读取最近删除…</p>
           </div>
         ) : trashItems.length === 0 ? (
           <div className="empty-state">
@@ -585,13 +648,19 @@ export function UtilitiesView({
               <Trash2 size={26} strokeWidth={1.6} />
             </div>
             <h3>最近删除为空</h3>
-            <p>删除的照片和视频会暂存在 Nextcloud 回收站，随时可以在这里一键恢复。</p>
+            <p>删除的照片和视频会暂存在相册回收站，随时可以在这里一键恢复。</p>
           </div>
         ) : (
           <div className="trash-grid">
             {trashItems.map((item) => (
               <div key={item.href} className="trash-card">
-                <div className="trash-card__thumb">
+                <button
+                  type="button"
+                  className="trash-card__thumb"
+                  style={{ border: 0, padding: 0, width: "100%", cursor: "pointer" }}
+                  onClick={() => setTrashPreviewItem(item)}
+                  title="点击预览"
+                >
                   {!item.isVideo ? (
                     <img src={trashPreviewUrl(item.href)} alt={item.filename} loading="lazy" />
                   ) : (
@@ -599,28 +668,109 @@ export function UtilitiesView({
                       <Film size={26} />
                     </div>
                   )}
-                </div>
+                </button>
                 <div className="trash-card__body">
                   <div className="trash-card__name">{item.filename}</div>
+                  {item.originalLocation && (
+                    <div
+                      className="trash-card__meta"
+                      style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                      title={item.originalLocation}
+                    >
+                      原位置：{item.originalLocation}
+                    </div>
+                  )}
                   <div className="trash-card__meta tnum">
                     {formatBytes(item.size)} · 删除于 {formatFullDateTime(item.deletionTime)}
                   </div>
-                  <button
-                    type="button"
-                    className="trash-restore-btn"
-                    disabled={restoringHref !== null}
-                    onClick={() => void handleRestoreTrash(item)}
-                  >
-                    {restoringHref === item.href ? (
-                      <Loader2 size={13} className="spin" />
-                    ) : (
-                      <RotateCcw size={13} />
-                    )}
-                    <span>恢复到相册</span>
-                  </button>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="trash-restore-btn"
+                      style={{ flex: 1 }}
+                      disabled={restoringHref !== null}
+                      onClick={() => void handleRestoreTrash(item)}
+                    >
+                      {restoringHref === item.href ? (
+                        <Loader2 size={13} className="spin" />
+                      ) : (
+                        <RotateCcw size={13} />
+                      )}
+                      <span>恢复</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="trash-restore-btn"
+                      style={{ color: "var(--destructive)", borderColor: "var(--line)" }}
+                      disabled={restoringHref !== null}
+                      onClick={async () => {
+                        if (!window.confirm(`确认永久删除「${item.filename}」吗？删除后无法恢复。`)) {
+                          return;
+                        }
+                        setRestoringHref(item.href);
+                        try {
+                          await permanentlyDeleteTrashItems([item.href]);
+                          setTrashItems((prev) => prev.filter((t) => t.href !== item.href));
+                          showToast(`已永久删除「${item.filename}」`);
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : "永久删除失败");
+                        } finally {
+                          setRestoringHref(null);
+                        }
+                      }}
+                      title="彻底删除"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {trashPreviewItem && (
+          <div
+            className="sheet-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="回收站预览"
+            onClick={() => setTrashPreviewItem(null)}
+          >
+            <div
+              className="ios-sheet"
+              style={{ maxWidth: 640 }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="ios-sheet__header">
+                <span className="ios-sheet__title" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {trashPreviewItem.filename}
+                </span>
+                <button
+                  type="button"
+                  className="ios-sheet__done"
+                  onClick={() => setTrashPreviewItem(null)}
+                >
+                  关闭
+                </button>
+              </div>
+              <div className="ios-sheet__body" style={{ textAlign: "center" }}>
+                {trashPreviewItem.isVideo ? (
+                  <video
+                    src={trashPreviewUrl(trashPreviewItem.href)}
+                    controls
+                    playsInline
+                    style={{ maxWidth: "100%", maxHeight: "62vh", borderRadius: 12 }}
+                  />
+                ) : (
+                  <img
+                    src={trashPreviewUrl(trashPreviewItem.href)}
+                    alt={trashPreviewItem.filename}
+                    style={{ maxWidth: "100%", maxHeight: "62vh", borderRadius: 12, objectFit: "contain" }}
+                  />
+                )}
+              </div>
+            </div>
           </div>
         )}
 

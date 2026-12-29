@@ -158,6 +158,7 @@ export interface PersonCluster {
 export interface TagCluster {
   id: number;
   name: string;
+  city?: string;
   count: number;
   cover?: number | null;
   cover_etag?: string | null;
@@ -337,4 +338,51 @@ export interface OcrStatus {
   indexed: number;
   withText: number;
   lastUpdated: string | null;
+}
+
+export interface SemanticSearchResultItem {
+  fileid: number;
+  basename: string;
+  relPath?: string;
+  datetaken: string;
+  epoch: number;
+  w: number;
+  h: number;
+  etag: string | null;
+  score: number;
+}
+
+export interface SemanticSearchResponse {
+  query: string;
+  total: number;
+  limit: number;
+  indexed?: number;
+  elapsedMs?: number;
+  available: boolean;
+  reason?: string;
+  error?: string;
+  results: SemanticSearchResultItem[];
+}
+
+export interface SemanticStatus {
+  available: boolean;
+  reason?: string;
+  error?: string;
+  indexed: number;
+  dim: number;
+  model: string | null;
+  lastUpdated: string | null;
+  workerReady?: boolean;
+}
+
+export interface ShareLinkItem {
+  id: string;
+  token: string;
+  url: string;
+  path: string;
+  filename: string;
+  fileid: number;
+  stime: number;
+  expiration: string | null;
+  mimetype: string;
 }

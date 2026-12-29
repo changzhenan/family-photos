@@ -4,6 +4,7 @@ import "leaflet/dist/leaflet.css";
 import { Compass, MapPin, X, ZoomIn } from "lucide-react";
 import {
   fetchDays,
+  fetchExcludedIds,
   fetchMapClusters,
   fetchMapInit,
   fetchPhotosForDays,
@@ -134,7 +135,15 @@ export function AmapPhotosView({
       setDrawerTotal(0);
 
       try {
-        const dayBuckets = await fetchDays({ mapbounds: wgsBounds });
+        const [dayBuckets, excl] = await Promise.all([
+          fetchDays({ mapbounds: wgsBounds }),
+          fetchExcludedIds().catch(() => ({
+            hiddenIds: [] as number[],
+            clutterIds: [] as number[],
+            clutterTags: [] as string[],
+          })),
+        ]);
+        const hiddenSet = new Set(excl.hiddenIds);
         const total = dayBuckets.reduce((s, d) => s + d.count, 0);
         setDrawerTotal(total);
 
@@ -147,7 +156,9 @@ export function AmapPhotosView({
         }
         if (selectedIds.length > 0) {
           const items = await fetchPhotosForDays(selectedIds, { mapbounds: wgsBounds });
-          setDrawerPhotos(items);
+          setDrawerPhotos(
+            hiddenSet.size === 0 ? items : items.filter((p) => !hiddenSet.has(p.fileid)),
+          );
         }
       } catch {
         setDrawerPhotos([]);
@@ -202,6 +213,10 @@ export function AmapPhotosView({
 
             marker.on("click", () => {
               const curZoom = map.getZoom();
+              if (curZoom < 12 && cluster.count > 40) {
+                map.flyTo([gcj.lat, gcj.lon], Math.min(14, curZoom + 3), { duration: 0.6 });
+                return;
+              }
               const halfSpan = Math.max(0.0025, (180 / 2 ** curZoom) * 0.65);
               const cellBounds = [
                 (wgsLat - halfSpan).toFixed(6),
@@ -433,8 +448,22 @@ export function AmapPhotosView({
       {/* Slide-in Desktop Panel / Mobile Bottom Sheet */}
       {drawerTitle && (
         <aside className="map-drawer">
-          <div className="sheet-grabber" aria-hidden="true" />
-          <div className="map-drawer__head">
+          <div
+            className="map-drawer__drag-zone"
+            onTouchStart={(e) => {
+              const y = e.touches[0]?.clientY;
+              if (y !== undefined) {
+                (e.currentTarget as HTMLElement).dataset.startY = String(y);
+              }
+            }}
+            onTouchEnd={(e) => {
+              const startY = Number((e.currentTarget as HTMLElement).dataset.startY || "0");
+              const endY = e.changedTouches[0]?.clientY ?? startY;
+              if (endY - startY > 60) setDrawerTitle(null);
+            }}
+          >
+            <div className="sheet-grabber" aria-hidden="true" />
+            <div className="map-drawer__head">
             <div style={{ minWidth: 0 }}>
               <div style={{ fontWeight: 700, fontSize: 15 }}>{drawerTitle}</div>
               <div style={{ fontSize: 12, color: "var(--muted)" }} className="tnum">
@@ -471,6 +500,7 @@ export function AmapPhotosView({
                 <X size={16} />
               </button>
             </div>
+          </div>
           </div>
 
           <div className="map-drawer__body">

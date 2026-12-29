@@ -344,12 +344,36 @@ export function ExploreView({
     }
     if (item.kind === "person") {
       const found = people.find((p) => `${p.user_id}/${p.id}` === item.key);
-      if (found) onOpenPerson(found);
+      if (found) {
+        onOpenPerson(found);
+      } else {
+        const [uid, pid] = item.key.split("/");
+        if (uid && pid) {
+          onOpenPerson({
+            id: Number(pid),
+            user_id: uid,
+            name: item.label,
+            count: 0,
+            cover: item.cover ?? null,
+            cover_etag: item.coverEtag ?? null,
+          });
+        }
+      }
       return;
     }
     if (item.kind === "place") {
       const found = places.find((p) => String(p.osm_id) === item.key);
-      if (found) onOpenPlace(found);
+      if (found) {
+        onOpenPlace(found);
+      } else {
+        onOpenPlace({
+          osm_id: Number(item.key),
+          name: item.label,
+          count: 0,
+          cover: item.cover ?? null,
+          cover_etag: item.coverEtag ?? null,
+        });
+      }
       return;
     }
     if (item.kind === "tag") {
@@ -444,13 +468,39 @@ export function ExploreView({
       <section>
         <div className="section-head">
           <h2>置顶合集</h2>
-          <button
-            type="button"
-            className="section-head__link"
-            onClick={() => setEditingPinned((v) => !v)}
-          >
-            {editingPinned ? "完成" : "自定义"}
-          </button>
+          <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+            {editingPinned && (
+              <button
+                type="button"
+                className="section-head__link"
+                onClick={() => {
+                  const presets: Array<Omit<PinnedCollectionItem, "cover" | "coverEtag">> = [
+                    { id: "util-fav", kind: "utility", key: "fav", label: "个人收藏", subtitle: "红心照片" },
+                    { id: "util-vid", kind: "utility", key: "vid", label: "视频", subtitle: "全部视频" },
+                    { id: "util-recent", kind: "utility", key: "recent", label: "最近添加", subtitle: "最新入库" },
+                    { id: "util-dup", kind: "utility", key: "duplicates", label: "重复项目", subtitle: "一键整理" },
+                    { id: "util-hidden", kind: "utility", key: "hidden", label: "已隐藏", subtitle: "隐私相册" },
+                    { id: "util-trash", kind: "utility", key: "trash", label: "最近删除", subtitle: "回收站" },
+                  ];
+                  const nextItem = presets.find((p) => !pinned.some((cur) => cur.id === p.id));
+                  if (nextItem) {
+                    togglePinItem(nextItem);
+                  } else {
+                    showToast("常用合集已全部置顶，也可在人物页长按人物置顶");
+                  }
+                }}
+              >
+                + 添加常用
+              </button>
+            )}
+            <button
+              type="button"
+              className="section-head__link"
+              onClick={() => setEditingPinned((v) => !v)}
+            >
+              {editingPinned ? "完成" : "自定义"}
+            </button>
+          </div>
         </div>
         <div className="pinned-strip">
           {pinned.map((item) => (
@@ -624,59 +674,6 @@ export function ExploreView({
           </div>
         </section>
       )}
-
-      <section>
-        <div className="section-head">
-          <h2>实用工具</h2>
-          <button
-            type="button"
-            className="section-head__link"
-            onClick={() => onOpenUtility("hub")}
-          >
-            查看全部
-          </button>
-        </div>
-        <div className="util-list-card">
-          <button
-            type="button"
-            className="util-row"
-            onClick={() => onOpenUtility("duplicates")}
-          >
-            <span className="util-row__icon util-row__icon--amber">
-              <Copy size={15} />
-            </span>
-            <span className="util-row__label">重复项目与连拍</span>
-            <span className="util-row__count tnum">
-              {dupStatus?.available ? `${formatCount(dupStatus.totalGroups)} 组` : "离线查重"}
-            </span>
-            <ChevronRight size={15} className="util-row__chev" />
-          </button>
-          <button
-            type="button"
-            className="util-row"
-            onClick={() => onOpenUtility("hidden")}
-          >
-            <span className="util-row__icon util-row__icon--indigo">
-              <EyeOff size={15} />
-            </span>
-            <span className="util-row__label">已隐藏</span>
-            <span className="util-row__count">密码保护</span>
-            <ChevronRight size={15} className="util-row__chev" />
-          </button>
-          <button
-            type="button"
-            className="util-row"
-            onClick={() => onOpenUtility("trash")}
-          >
-            <span className="util-row__icon util-row__icon--gray">
-              <Trash2 size={15} />
-            </span>
-            <span className="util-row__label">最近删除</span>
-            <span className="util-row__count">一键恢复</span>
-            <ChevronRight size={15} className="util-row__chev" />
-          </button>
-        </div>
-      </section>
 
       {toast && (
         <div className="floating-toast" role="status">

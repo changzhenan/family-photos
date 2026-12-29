@@ -1,0 +1,4 @@
+Pillow>=11.2,<13
+pillow-heif>=1,<2
+requests>=2.32.4,<3
+defusedxml==0.7.1

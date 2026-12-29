@@ -1,7 +1,9 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Calendar,
   Check,
   CheckSquare,
+  Download,
   EyeOff,
   Film,
   Grid2x2,
@@ -11,7 +13,6 @@ import {
   LayoutGrid,
   Loader2,
   MapPin,
-  Play,
   Search,
   Tag,
   Trash2,
@@ -31,6 +32,7 @@ import {
   setClusterCover,
   setPhotoFavorite,
   setPhotosHidden,
+  streamUrl,
   thumbUrl,
 } from "../lib/api";
 import {
@@ -43,12 +45,9 @@ import {
 import {
   dayIdToYmd,
   formatCount,
-  formatDayHeading,
-  formatDuration,
   formatFullDateTime,
 } from "../lib/format";
 import { loadDensity, saveDensity } from "../lib/navigation";
-import { useLongPress } from "../lib/useLongPress";
 import type {
   CoverTarget,
   DayBucket,
@@ -62,6 +61,7 @@ import { ContextActionMenu, type ContextMenuItem } from "./ContextActionMenu";
 import { IosNavBar } from "./IosNavBar";
 import { clearSmartCoverCache } from "./SmartCover";
 import { TimelineScrubber, type MonthTick, type YearMarker } from "./TimelineScrubber";
+import { YearMonthJumpSheet } from "./YearMonthJumpSheet";
 
 const BatchTagSheet = lazy(() =>
   import("./BatchTagSheet").then((m) => ({ default: m.BatchTagSheet })),
@@ -83,412 +83,32 @@ interface TimelineViewProps {
   removedFileIds?: ReadonlySet<number>;
   /** External favorite overrides from Lightbox */
   favoriteOverrides?: Readonly<Record<number, boolean>>;
-  showMediaFilters?: boolean;
   mediaFilter?: MediaFilter;
-  onMediaFilterChange?: (next: MediaFilter) => void;
   onBack?: () => void;
   /** Open OCR full-text search page (shown on the top-level library tab) */
   onOpenSearch?: () => void;
-  onOpenPhoto: (photos: PhotoItem[], index: number, coverContext?: CoverTarget | null) => void;
+  onOpenPhoto: (
+    photos: PhotoItem[],
+    index: number,
+    coverContext?: CoverTarget | null,
+    onRequestMore?: () => Promise<PhotoItem[]>,
+  ) => void;
   onOpenSettings: () => void;
 }
 
-interface DayLayoutItem {
-  index: number;
-  bucket: DayBucket;
-  year: number;
-  month: number;
-  day: number;
-  isYearStart: boolean;
-  yearTotalCount: number;
-  estimatedGridHeight: number;
-  top: number;
-  height: number;
-  bottom: number;
-}
-
-const RENDER_OVERSCAN_PX = 1400;
-const FETCH_OVERSCAN_PX = 750;
-const SCROLL_IDLE_MS = 1600;
-
-const DENSITY_CYCLE: readonly GridDensity[] = ["comfortable", "compact", "justified"];
-const DENSITY_LABEL: Record<GridDensity, string> = {
-  comfortable: "标准网格",
-  compact: "紧凑网格",
-  justified: "原比例网格",
-};
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function hydratePreloadedPhotos(daysList: DayBucket[]): Record<number, PhotoItem[]> {
-  const initial: Record<number, PhotoItem[]> = {};
-  for (const d of daysList) {
-    if (Array.isArray(d.detail) && d.detail.length > 0) {
-      initial[d.dayid] = d.detail;
-    }
-  }
-  return initial;
-}
-
-function estimateDayMetrics(
-  count: number,
-  isYearStart: boolean,
-  showYearBanner: boolean,
-  density: GridDensity,
-  containerWidth: number,
-  isMobile: boolean,
-): { totalHeight: number; gridHeight: number } {
-  const safeCount = Math.max(1, count);
-  const safeWidth = Math.max(240, containerWidth);
-  const yearBannerH = isYearStart && showYearBanner ? (isMobile ? 42 : 52) : 0;
-  const headH = isMobile ? 32 : 36;
-  const sectionPadBottom = isMobile ? 16 : 22;
-
-  let gridH = 180;
-  if (density === "comfortable") {
-    const gap = 2;
-    if (isMobile) {
-      const gridW = safeWidth + 28;
-      const tileH = (gridW - gap * 2) / 3;
-      const rows = Math.ceil(safeCount / 3);
-      gridH = rows * tileH + (rows - 1) * gap;
-    } else {
-      const cols = Math.max(1, Math.floor((safeWidth + gap) / (172 + gap)));
-      const tileH = (safeWidth - gap * (cols - 1)) / cols;
-      const rows = Math.ceil(safeCount / cols);
-      gridH = rows * tileH + (rows - 1) * gap;
-    }
-  } else if (density === "compact") {
-    const gap = 2;
-    if (isMobile) {
-      const gridW = safeWidth + 28;
-      const tileH = (gridW - gap * 4) / 5;
-      const rows = Math.ceil(safeCount / 5);
-      gridH = rows * tileH + (rows - 1) * gap;
-    } else {
-      const cols = Math.max(1, Math.floor((safeWidth + gap) / (112 + gap)));
-      const tileH = (safeWidth - gap * (cols - 1)) / cols;
-      const rows = Math.ceil(safeCount / cols);
-      gridH = rows * tileH + (rows - 1) * gap;
-    }
-  } else {
-    const rowH = isMobile ? 126 : 206;
-    const gap = 2;
-    const gridW = isMobile ? safeWidth + 28 : safeWidth;
-    const avgTileW = rowH * 1.18;
-    const cols = Math.max(1, Math.round((gridW + gap) / (avgTileW + gap)));
-    const rows = Math.ceil(safeCount / cols);
-    gridH = rows * rowH + (rows - 1) * gap;
-  }
-
-  return {
-    gridHeight: Math.round(gridH),
-    totalHeight: Math.round(yearBannerH + headH + gridH + sectionPadBottom),
-  };
-}
-
-function findDayIndexAtY(layout: DayLayoutItem[], y: number): number {
-  if (layout.length === 0) return 0;
-  if (y <= 0) return 0;
-  let lo = 0;
-  let hi = layout.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (layout[mid].bottom <= y) {
-      lo = mid + 1;
-    } else {
-      hi = mid;
-    }
-  }
-  return lo;
-}
-
-const PhotoTile = memo(function PhotoTile({
-  photo,
-  density,
-  isMobile,
-  eager,
-  highPriority,
-  selectMode,
-  selected,
-  onSelect,
-  onLongPressPhoto,
-}: {
-  photo: PhotoItem;
-  density: GridDensity;
-  isMobile: boolean;
-  eager: boolean;
-  highPriority: boolean;
-  selectMode: boolean;
-  selected: boolean;
-  onSelect: (photo: PhotoItem, shiftKey: boolean) => void;
-  onLongPressPhoto: (photo: PhotoItem) => void;
-}) {
-  const [imgFailed, setImgFailed] = useState(false);
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
-  const touchMovedRef = useRef(false);
-
-  const handleLongPress = useCallback(() => {
-    onLongPressPhoto(photo);
-  }, [onLongPressPhoto, photo]);
-
-  const lp = useLongPress({
-    disabled: selectMode,
-    onLongPress: handleLongPress,
-  });
-
-  const aspect = photo.w > 0 && photo.h > 0 ? photo.w / photo.h : 1;
-  const justifiedStyle =
-    density === "justified"
-      ? {
-          flexGrow: Math.min(2.6, Math.max(0.65, aspect)),
-          flexBasis: `${Math.round(Math.min(340, Math.max(110, 185 * aspect)))}px`,
-        }
-      : undefined;
-
-  // Use 256px for square grids (matches Nextcloud's cached 256px bucket: ~11KB vs 99KB!)
-  const thumbSize = density === "justified" && !isMobile ? 480 : 256;
-
-  return (
-    <div
-      className={`photo-tile ${selectMode ? "photo-tile--selectable" : ""} ${
-        selected ? "is-selected" : ""
-      }`}
-      data-fileid={photo.fileid}
-      data-dayid={photo.dayid}
-      style={justifiedStyle}
-      role="button"
-      tabIndex={0}
-      aria-pressed={selectMode ? selected : undefined}
-      onTouchStart={(e) => {
-        if (e.touches.length === 1) {
-          touchStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
-          touchMovedRef.current = false;
-        }
-        lp.onTouchStart(e);
-      }}
-      onTouchMove={(e) => {
-        if (touchStartRef.current && e.touches.length === 1) {
-          const dx = e.touches[0].clientX - touchStartRef.current.x;
-          const dy = e.touches[0].clientY - touchStartRef.current.y;
-          if (dx * dx + dy * dy > 64) {
-            touchMovedRef.current = true;
-          }
-        }
-        lp.onTouchMove(e);
-      }}
-      onTouchEnd={() => {
-        touchStartRef.current = null;
-        lp.onTouchEnd();
-      }}
-      onTouchCancel={() => {
-        touchStartRef.current = null;
-        touchMovedRef.current = false;
-        lp.onTouchCancel();
-      }}
-      onContextMenu={lp.onContextMenu}
-      onClick={(e) => {
-        if (touchMovedRef.current) {
-          touchMovedRef.current = false;
-          return;
-        }
-        if (lp.consumeLongPressClick()) return;
-        onSelect(photo, e.shiftKey);
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onSelect(photo, e.shiftKey);
-        }
-      }}
-    >
-      {imgFailed ? (
-        <div className={`tile-fallback ${photo.isvideo ? "tile-fallback--video" : ""}`}>
-          {photo.isvideo ? (
-            <div className="tile-fallback__play">
-              <Play size={18} fill="#ffffff" color="#ffffff" />
-            </div>
-          ) : (
-            <ImageIcon size={20} />
-          )}
-        </div>
-      ) : (
-        <img
-          className="photo-tile__img"
-          src={thumbUrl(photo.fileid, photo.etag, thumbSize, density !== "justified")}
-          alt={photo.basename}
-          loading={eager ? "eager" : "lazy"}
-          decoding="async"
-          fetchPriority={highPriority ? "high" : undefined}
-          draggable={false}
-          onError={() => setImgFailed(true)}
-        />
-      )}
-
-      {/* Subtle Apple-style bottom gradient scrim for video duration or favorite */}
-      {(photo.isvideo || photo.isfavorite) && (
-        <div className="photo-tile__scrim" aria-hidden="true" />
-      )}
-
-      {photo.isfavorite ? (
-        <Heart
-          size={13}
-          className="photo-tile__heart"
-          fill="#ffffff"
-          color="#ffffff"
-          aria-label="已收藏"
-        />
-      ) : null}
-
-      {photo.isvideo ? (
-        <span className="photo-tile__duration tnum">
-          {formatDuration(photo.video_duration)}
-        </span>
-      ) : null}
-
-      {/* Apple Photos style selection ring / blue checkmark */}
-      {selectMode && (
-        <span className={`photo-tile__check ${selected ? "is-checked" : ""}`} aria-hidden="true">
-          {selected && <Check size={13} strokeWidth={3} />}
-        </span>
-      )}
-    </div>
-  );
-});
-
-interface DayGroupProps {
-  item: DayLayoutItem;
-  showYearBanner: boolean;
-  photos: PhotoItem[] | undefined;
-  density: GridDensity;
-  isMobile: boolean;
-  eager: boolean;
-  selectMode: boolean;
-  selectedIds: ReadonlySet<number>;
-  onToggleDaySelection: (photos: PhotoItem[]) => void;
-  onMeasure: (dayid: number, height: number) => void;
-  onSelectPhoto: (photo: PhotoItem, shiftKey: boolean) => void;
-  onLongPressPhoto: (photo: PhotoItem) => void;
-}
-
-const DayGroup = memo(function DayGroup({
-  item,
-  showYearBanner,
-  photos,
-  density,
-  isMobile,
-  eager,
-  selectMode,
-  selectedIds,
-  onToggleDaySelection,
-  onMeasure,
-  onSelectPhoto,
-  onLongPressPhoto,
-}: DayGroupProps) {
-  const sectionRef = useRef<HTMLElement | null>(null);
-  const { bucket, isYearStart, year, yearTotalCount, estimatedGridHeight } = item;
-  const heading = useMemo(() => formatDayHeading(bucket.dayid), [bucket.dayid]);
-  const isLoaded = photos !== undefined;
-
-  useEffect(() => {
-    if (!isLoaded) return;
-    const el = sectionRef.current;
-    if (!el) return;
-
-    const report = () => {
-      const h = el.offsetHeight;
-      if (h > 0) onMeasure(bucket.dayid, h);
-    };
-
-    report();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(report);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [isLoaded, bucket.dayid, density, onMeasure]);
-
-  if (photos !== undefined && photos.length === 0) {
-    return null;
-  }
-
-  const gridClass =
-    density === "compact"
-      ? "photo-grid photo-grid--compact"
-      : density === "justified"
-        ? "photo-grid photo-grid--justified"
-        : "photo-grid photo-grid--comfortable";
-
-  const placeholderCount = Math.min(bucket.count, density === "compact" ? 20 : 12);
-
-  const allDaySelected =
-    selectMode &&
-    photos !== undefined &&
-    photos.length > 0 &&
-    photos.every((p) => selectedIds.has(p.fileid));
-
-  return (
-    <section ref={sectionRef} className="day-section">
-      {showYearBanner && isYearStart && year > 1900 && (
-        <div className="year-divider">
-          <div className="year-divider__badge">
-            <span className="year-divider__year tnum">{year} 年</span>
-            <span className="year-divider__count tnum">{formatCount(yearTotalCount)} 项</span>
-          </div>
-          <div className="year-divider__line" aria-hidden="true" />
-        </div>
-      )}
-
-      <div className="day-section__head">
-        <div className="day-section__title-wrap">
-          <h2 className="day-section__title">{heading.title}</h2>
-          {heading.subtitle && <span className="day-section__sub">{heading.subtitle}</span>}
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          {selectMode && photos && photos.length > 0 && (
-            <button
-              type="button"
-              className="day-select-all-btn"
-              onClick={() => onToggleDaySelection(photos)}
-            >
-              {allDaySelected ? "取消当日" : "全选当日"}
-            </button>
-          )}
-          <span className="day-section__count tnum">{photos ? photos.length : bucket.count}</span>
-        </div>
-      </div>
-
-      {photos === undefined ? (
-        <div
-          className={`day-placeholder ${gridClass}`}
-          style={{ minHeight: estimatedGridHeight }}
-        >
-          {Array.from({ length: placeholderCount }).map((_, i) => (
-            <div key={i} className="skeleton-box" />
-          ))}
-        </div>
-      ) : (
-        <div className={gridClass}>
-          {photos.map((photo, idx) => (
-            <PhotoTile
-              key={photo.fileid}
-              photo={photo}
-              density={density}
-              isMobile={isMobile}
-              eager={eager}
-              highPriority={item.index === 0 && idx < 6}
-              selectMode={selectMode}
-              selected={selectedIds.has(photo.fileid)}
-              onSelect={onSelectPhoto}
-              onLongPressPhoto={onLongPressPhoto}
-            />
-          ))}
-        </div>
-      )}
-    </section>
-  );
-});
+import { DayGroup } from "./TimelineDayGroup";
+import {
+  clamp,
+  DENSITY_CYCLE,
+  DENSITY_LABEL,
+  estimateDayMetrics,
+  FETCH_OVERSCAN_PX,
+  findDayIndexAtY,
+  hydratePreloadedPhotos,
+  RENDER_OVERSCAN_PX,
+  SCROLL_IDLE_MS,
+  type DayLayoutItem,
+} from "./timelineLayout";
 
 export function TimelineView({
   title,
@@ -500,26 +120,12 @@ export function TimelineView({
   coverTarget,
   removedFileIds,
   favoriteOverrides,
-  showMediaFilters = false,
-  mediaFilter: controlledMediaFilter,
-  onMediaFilterChange,
+  mediaFilter = "all",
   onBack,
   onOpenSearch,
   onOpenPhoto,
   onOpenSettings,
 }: TimelineViewProps) {
-  const [internalMediaFilter, setInternalMediaFilter] = useState<MediaFilter>("all");
-  const mediaFilter = controlledMediaFilter ?? internalMediaFilter;
-  const setMediaFilter = useCallback(
-    (next: MediaFilter) => {
-      if (onMediaFilterChange) {
-        onMediaFilterChange(next);
-      } else {
-        setInternalMediaFilter(next);
-      }
-    },
-    [onMediaFilterChange],
-  );
   const [density, setDensityState] = useState<GridDensity>(() => loadDensity());
   const cycleDensity = useCallback(() => {
     setDensityState((prev) => {
@@ -536,7 +142,9 @@ export function TimelineView({
   const [localFavOverrides, setLocalFavOverrides] = useState<Record<number, boolean>>({});
 
   const isViewingHiddenTag = filter?.tags === "已隐藏";
-  const isRecentMode = showMediaFilters && mediaFilter === "recent";
+  const isRecentMode = mediaFilter === "recent";
+  const isFavView = mediaFilter === "fav";
+  const isVideoView = mediaFilter === "vid";
 
   // Load hidden exclusion set in background
   useEffect(() => {
@@ -569,12 +177,10 @@ export function TimelineView({
 
   const effectiveFilter = useMemo<TimelineFilter>(() => {
     const merged: TimelineFilter = { ...(filter ?? {}) };
-    if (showMediaFilters) {
-      if (mediaFilter === "fav") merged.fav = true;
-      if (mediaFilter === "vid") merged.vid = true;
-    }
+    if (isFavView) merged.fav = true;
+    if (isVideoView) merged.vid = true;
     return merged;
-  }, [filter, showMediaFilters, mediaFilter]);
+  }, [filter, isFavView, isVideoView]);
 
   const activeDayIdSubset = useMemo<Set<number> | null>(() => {
     if (activeVisitId && placeInsight) {
@@ -601,6 +207,7 @@ export function TimelineView({
 
   // Selection, Long-Press Context Menu, Tag Editor & Delete Confirmation State
   const [selectMode, setSelectMode] = useState(false);
+  const [jumpSheetOpen, setJumpSheetOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const lastSelectedIdRef = useRef<number | null>(null);
   const [anchorPhoto, setAnchorPhoto] = useState<{ fileid: number; dayid: number } | null>(null);
@@ -778,6 +385,23 @@ export function TimelineView({
     };
   }, [filterKey]);
 
+  // Clear stale localFavOverrides when parent favoriteOverrides updates the same fileid
+  useEffect(() => {
+    if (!favoriteOverrides || Object.keys(favoriteOverrides).length === 0) return;
+    setLocalFavOverrides((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const k of Object.keys(favoriteOverrides)) {
+        const id = Number(k);
+        if (id in next) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [favoriteOverrides]);
+
   const effectivePhotosByDay = useMemo(() => {
     const hasExclusions =
       (removedFileIds && removedFileIds.size > 0) ||
@@ -803,7 +427,8 @@ export function TimelineView({
                 ? favoriteOverrides[p.fileid]
                 : undefined;
           return ov !== undefined ? { ...p, isfavorite: ov ? 1 : 0 } : p;
-        });
+        })
+        .filter((p) => (!isFavView ? true : Boolean(p.isfavorite)));
     }
     return filtered;
   }, [
@@ -813,6 +438,7 @@ export function TimelineView({
     excludedHiddenIds,
     favoriteOverrides,
     localFavOverrides,
+    isFavView,
   ]);
 
   const widthBucket = Math.round(containerWidth / 12);
@@ -1252,13 +878,29 @@ export function TimelineView({
 
       const flat = flatLoadedPhotos();
       const idx = flat.findIndex((p) => p.fileid === clicked.fileid);
+      const loadMoreForLightbox = async (): Promise<PhotoItem[]> => {
+        const nextMissing = displayDays
+          .map((b) => b.dayid)
+          .filter((did) => photosByDayRef.current[did] === undefined)
+          .slice(0, 15);
+        if (nextMissing.length === 0) return [];
+        const fetched = await fetchPhotosForDays(nextMissing, effectiveFilter);
+        const byDay: Record<number, PhotoItem[]> = {};
+        for (const did of nextMissing) byDay[did] = [];
+        for (const item of fetched) {
+          if (!byDay[item.dayid]) byDay[item.dayid] = [];
+          byDay[item.dayid].push(item);
+        }
+        setPhotosByDay((prev) => ({ ...prev, ...byDay }));
+        return nextMissing.flatMap((did) => byDay[did] ?? []);
+      };
       if (idx >= 0) {
-        onOpenPhoto(flat, idx, coverTarget ?? null);
+        onOpenPhoto(flat, idx, coverTarget ?? null, loadMoreForLightbox);
       } else {
-        onOpenPhoto([clicked], 0, coverTarget ?? null);
+        onOpenPhoto([clicked], 0, coverTarget ?? null, loadMoreForLightbox);
       }
     },
-    [selectMode, flatLoadedPhotos, onOpenPhoto, coverTarget],
+    [selectMode, flatLoadedPhotos, onOpenPhoto, coverTarget, displayDays, effectiveFilter],
   );
 
   // Range-select from anchorPhoto up to the photo currently aligned with the horizontal guide line
@@ -1322,6 +964,7 @@ export function TimelineView({
     if (anchorIdx < 0 || targetIdx < 0) return;
 
     const [loIdx, hiIdx] = anchorIdx <= targetIdx ? [anchorIdx, targetIdx] : [targetIdx, anchorIdx];
+    const truncatedRange = hiIdx - loIdx + 1 > 120;
     const rangeBuckets = displayDays.slice(loIdx, Math.min(hiIdx + 1, loIdx + 120));
 
     // Fetch any unloaded days between anchor and target so the selection is 100% continuous
@@ -1378,7 +1021,11 @@ export function TimelineView({
         setAnchorPhoto({ fileid: endPhoto.fileid, dayid: endPhoto.dayid });
       }
       setAnchorScrollTop(scrollTopRef.current);
-      showToast(`已连续选中 ${slice.length} 项`);
+      showToast(
+        truncatedRange
+          ? `单次最多跨 120 天，已连续选中 ${slice.length} 项`
+          : `已连续选中 ${slice.length} 项`,
+      );
     } catch {
       showToast("连续选择失败，请稍后重试");
     } finally {
@@ -1408,6 +1055,12 @@ export function TimelineView({
       }
       return next;
     });
+    const last = dayPhotos[dayPhotos.length - 1];
+    if (last) {
+      lastSelectedIdRef.current = last.fileid;
+      setAnchorPhoto({ fileid: last.fileid, dayid: last.dayid });
+      setAnchorScrollTop(scrollTopRef.current);
+    }
   }, []);
 
   const removeFileIdsFromLocalState = useCallback((idsToRemove: number[]) => {
@@ -1691,15 +1344,7 @@ export function TimelineView({
   ]);
 
   // Dynamic title matching active media filter
-  const resolvedTitle = showMediaFilters
-    ? mediaFilter === "fav"
-      ? "个人收藏"
-      : mediaFilter === "vid"
-        ? "视频"
-        : mediaFilter === "recent"
-          ? "最近添加"
-          : "图库"
-    : title;
+  const resolvedTitle = isFavView ? "个人收藏" : isVideoView ? "视频" : isRecentMode ? "最近添加" : title;
 
   const resolvedSubtitle = onBack
     ? `${subtitle ? `${subtitle} · ` : ""}${formatCount(totalCount)} 项`
@@ -1710,7 +1355,7 @@ export function TimelineView({
 
   const navRightActions = (
     <>
-      {days.length > 0 && (!showMediaFilters || selectMode) && (
+      {days.length > 0 && (
         <button
           type="button"
           className={`ios-pill-btn ${selectMode ? "is-active" : ""}`}
@@ -1729,10 +1374,25 @@ export function TimelineView({
           {selectMode ? "取消" : "选择"}
         </button>
       )}
+      {displayDays.length > 10 && !selectMode && (
+        <button
+          type="button"
+          className="ios-circle-btn"
+          onClick={() => setJumpSheetOpen(true)}
+          title="按年月快速跳转"
+          aria-label="按年月快速跳转"
+        >
+          <Calendar size={16} strokeWidth={1.85} />
+        </button>
+      )}
       <button
         type="button"
         className="ios-circle-btn"
-        onClick={cycleDensity}
+        onClick={() => {
+          const next = DENSITY_CYCLE[(DENSITY_CYCLE.indexOf(density) + 1) % DENSITY_CYCLE.length];
+          cycleDensity();
+          showToast(`网格视图：${DENSITY_LABEL[next]}`);
+        }}
         title={`切换网格视图（当前：${DENSITY_LABEL[density]}）`}
         aria-label={`切换网格视图，当前为${DENSITY_LABEL[density]}`}
       >
@@ -1757,13 +1417,11 @@ export function TimelineView({
         ? `${yearMarkers[0].year} 年`
         : "";
 
-  const footerPrimaryText = showMediaFilters
-    ? mediaFilter === "fav"
-      ? `${formatCount(totalCount)} 张收藏的照片与视频`
-      : mediaFilter === "vid"
-        ? `${formatCount(totalCount)} 个视频`
-        : `${formatCount(totalCount)} 项照片与视频`
-    : `${formatCount(totalCount)} 项照片与视频`;
+  const footerPrimaryText = isFavView
+    ? `${formatCount(totalCount)} 张收藏的照片与视频`
+    : isVideoView
+      ? `${formatCount(totalCount)} 个视频`
+      : `${formatCount(totalCount)} 项照片与视频`;
 
   const selectedSinglePhoto = useMemo(() => {
     if (!coverTarget || selectedFileIds.length !== 1) return null;
@@ -1780,50 +1438,17 @@ export function TimelineView({
         rightAction={navRightActions}
         onOpenSettings={onOpenSettings}
         belowTitle={
-          showMediaFilters ? (
-            <div className="library-filter-bar">
-              {onOpenSearch && (
-                <button
-                  type="button"
-                  className="library-search-entry"
-                  onClick={onOpenSearch}
-                  aria-label="搜索人物、地点、年份或画面文字"
-                >
-                  <Search size={15} />
-                  <span>搜索人物、地点、年份或文字</span>
-                </button>
-              )}
-              <div className="ios-segmented" role="tablist" aria-label="媒体筛选">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mediaFilter === "all"}
-                  className={`ios-segmented__btn ${mediaFilter === "all" ? "is-active" : ""}`}
-                  onClick={() => setMediaFilter("all")}
-                >
-                  全部
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mediaFilter === "fav"}
-                  className={`ios-segmented__btn ${mediaFilter === "fav" ? "is-active" : ""}`}
-                  onClick={() => setMediaFilter("fav")}
-                >
-                  收藏
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mediaFilter === "vid"}
-                  className={`ios-segmented__btn ${mediaFilter === "vid" ? "is-active" : ""}`}
-                  onClick={() => setMediaFilter("vid")}
-                >
-                  视频
-                </button>
-              </div>
-            </div>
-          ) : undefined
+          onOpenSearch && (
+            <button
+              type="button"
+              className="library-search-entry"
+              onClick={onOpenSearch}
+              aria-label="搜索人物、地点、年份或画面文字"
+            >
+              <Search size={15} />
+              <span>搜索人物、地点、年份或文字</span>
+            </button>
+          )
         }
       />
 
@@ -1896,20 +1521,20 @@ export function TimelineView({
       {!error && !loadingDays && days.length === 0 && (
         <div className="empty-state">
           <div className="empty-state__icon">
-            {showMediaFilters && mediaFilter === "fav" ? (
+            {isFavView ? (
               <Heart size={26} strokeWidth={1.6} />
-            ) : showMediaFilters && mediaFilter === "vid" ? (
+            ) : isVideoView ? (
               <Film size={26} strokeWidth={1.6} />
             ) : (
               <ImageIcon size={26} strokeWidth={1.6} />
             )}
           </div>
-          {showMediaFilters && mediaFilter === "fav" ? (
+          {isFavView ? (
             <>
               <h3>还没有收藏的照片</h3>
               <p>浏览时轻点心形图标，将喜欢的瞬间保存在这里</p>
             </>
-          ) : showMediaFilters && mediaFilter === "vid" ? (
+          ) : isVideoView ? (
             <>
               <h3>还没有视频</h3>
               <p>珍贵的动态回忆会在这里汇聚</p>
@@ -2029,10 +1654,38 @@ export function TimelineView({
               type="button"
               className="selection-bar__btn"
               disabled={selectedFileIds.length === 0 || quickBusy}
-              onClick={() => void batchFavoriteSelected(selectedFileIds, true)}
+              onClick={() => void batchFavoriteSelected(selectedFileIds, !isFavView)}
             >
               <Heart size={14} />
-              <span>收藏</span>
+              <span>{isFavView ? "取消收藏" : "收藏"}</span>
+            </button>
+            <button
+              type="button"
+              className="selection-bar__btn"
+              disabled={selectedFileIds.length === 0 || quickBusy}
+              onClick={() => {
+                if (selectedFileIds.length > 20) {
+                  showToast("单次批量下载最多 20 项，请分批选择");
+                  return;
+                }
+                const photoMap = new Map(flatLoadedPhotos().map((p) => [p.fileid, p]));
+                selectedFileIds.forEach((fid, i) => {
+                  const p = photoMap.get(fid);
+                  window.setTimeout(() => {
+                    const a = document.createElement("a");
+                    a.href = streamUrl(fid);
+                    a.download = p?.basename || `photo-${fid}`;
+                    a.rel = "noopener";
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                  }, i * 220);
+                });
+                showToast(`已开始下载 ${selectedFileIds.length} 项原文件`);
+              }}
+            >
+              <Download size={14} />
+              <span>下载</span>
             </button>
             <button
               type="button"
@@ -2132,7 +1785,7 @@ export function TimelineView({
             </div>
             <div className="ios-sheet__body">
               <p style={{ fontSize: 14, color: "var(--ink-2)", lineHeight: 1.55 }}>
-                将移入 Nextcloud 回收站，如需找回可随时在 Nextcloud 回收站中恢复。
+                将移入「最近删除」回收站，如需找回可随时在实用工具中一键恢复。
               </p>
               <button
                 type="button"
@@ -2163,6 +1816,13 @@ export function TimelineView({
           </div>
         </div>
       )}
+
+      <YearMonthJumpSheet
+        open={jumpSheetOpen}
+        days={displayDays}
+        onJumpToDayIndex={(dayIndex) => handleJumpToYear(0, dayIndex)}
+        onClose={() => setJumpSheetOpen(false)}
+      />
 
       {showScrubber && (
         <TimelineScrubber

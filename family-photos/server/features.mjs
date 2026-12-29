@@ -1,3 +1,4 @@
+import { canReadIndex, indexDenied } from "./index-access.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,7 +15,6 @@ export const DEFAULT_CLUTTER_TAGS = [
 
 const DEFAULT_DUP_DB_CANDIDATES = [
   path.join(projectRoot, "data", "duplicates_index.db"),
-  path.resolve(projectRoot, "..", "ai-tagger", "duplicates_index.db"),
 ];
 
 /* ---------------- Small XML & Path Utilities ---------------- */
@@ -119,106 +119,123 @@ export function clusterDaysIntoVisits(dayBuckets, gapDays = 2) {
   }));
 }
 
+const insightsInFlight = new Map();
+const excludedInFlight = new Map();
+
 async function computePlaceInsights(auth, config, helpers) {
   const userId = auth.user.id;
   const cached = insightsCache.get(userId);
   if (cached && cached.expiresAt > Date.now()) {
     return cached;
   }
+  const existing = insightsInFlight.get(userId);
+  if (existing) return existing;
 
-  const placesRes = await helpers.ncRequest(
-    config.ncUrl,
-    auth.authHeader,
-    "GET",
-    "/apps/memories/api/clusters/places",
-  );
-  if (placesRes.status !== 200) {
-    throw new Error(`读取地点列表失败 (${placesRes.status})`);
-  }
-  const rawPlaces = JSON.parse(placesRes.buf.toString("utf8"));
-  const placesList = Array.isArray(rawPlaces) ? rawPlaces : [];
-
-  const enriched = new Array(placesList.length);
-  await helpers.runWithConcurrency(
-    placesList.map((p, idx) => ({ p, idx })),
-    8,
-    async ({ p, idx }) => {
-      try {
-        const dRes = await helpers.ncRequest(
-          config.ncUrl,
-          auth.authHeader,
-          "GET",
-          `/apps/memories/api/days?places=${encodeURIComponent(String(p.osm_id))}`,
-        );
-        const days = dRes.status === 200 ? JSON.parse(dRes.buf.toString("utf8")) : [];
-        const visits = clusterDaysIntoVisits(days, 2);
-        enriched[idx] = {
-          osm_id: p.osm_id,
-          name: p.name,
-          count: Number(p.count || 0),
-          cover: p.cover ?? null,
-          cover_etag: p.cover_etag ?? null,
-          totalDays: Array.isArray(days) ? days.length : 0,
-          visitCount: visits.length,
-          lastVisitDayId: visits[0]?.endDayId ?? null,
-          firstVisitDayId: visits[visits.length - 1]?.startDayId ?? null,
-          visits,
-        };
-      } catch {
-        enriched[idx] = {
-          osm_id: p.osm_id,
-          name: p.name,
-          count: Number(p.count || 0),
-          cover: p.cover ?? null,
-          cover_etag: p.cover_etag ?? null,
-          totalDays: 0,
-          visitCount: 0,
-          lastVisitDayId: null,
-          firstVisitDayId: null,
-          visits: [],
-        };
-      }
-    },
-  );
-
-  // Build curated Trips: exclude resident/home places (frequent daily locations)
-  const sortedByDays = [...enriched].sort((a, b) => b.totalDays - a.totalDays);
-  const homeOsmIds = new Set(
-    sortedByDays
-      .filter((p, i) => p.totalDays >= 40 || p.visitCount >= 12 || (i === 0 && p.totalDays >= 20))
-      .map((p) => p.osm_id),
-  );
-
-  const trips = [];
-  for (const place of enriched) {
-    if (homeOsmIds.has(place.osm_id)) continue;
-    for (const v of place.visits) {
-      if (v.photoCount < 8) continue;
-      trips.push({
-        id: `trip-${place.osm_id}-${v.startDayId}`,
-        osm_id: place.osm_id,
-        placeName: place.name,
-        startDayId: v.startDayId,
-        endDayId: v.endDayId,
-        daysCount: v.daysCount,
-        photoCount: v.photoCount,
-        dayIds: v.dayIds,
-        cover: place.cover,
-        cover_etag: place.cover_etag,
-      });
+  const task = (async () => {
+    const placesRes = await helpers.ncRequest(
+      config.ncUrl,
+      auth.authHeader,
+      "GET",
+      "/apps/memories/api/clusters/places",
+    );
+    if (placesRes.status !== 200) {
+      throw new Error(`读取地点列表失败 (${placesRes.status})`);
     }
-  }
-  trips.sort((a, b) => b.endDayId - a.endDayId || b.photoCount - a.photoCount);
+    const rawPlaces = JSON.parse(placesRes.buf.toString("utf8"));
+    const placesList = (Array.isArray(rawPlaces) ? rawPlaces : [])
+      .slice()
+      .sort((a, b) => Number(b.count || 0) - Number(a.count || 0))
+      .slice(0, 80);
 
-  const placeMap = new Map(enriched.map((p) => [String(p.osm_id), p]));
-  const entry = {
-    expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
-    places: enriched,
-    placeMap,
-    trips: trips.slice(0, 36),
-  };
-  insightsCache.set(userId, entry);
-  return entry;
+    const enriched = new Array(placesList.length);
+    await helpers.runWithConcurrency(
+      placesList.map((p, idx) => ({ p, idx })),
+      8,
+      async ({ p, idx }) => {
+        try {
+          const dRes = await helpers.ncRequest(
+            config.ncUrl,
+            auth.authHeader,
+            "GET",
+            `/apps/memories/api/days?places=${encodeURIComponent(String(p.osm_id))}`,
+          );
+          const days = dRes.status === 200 ? JSON.parse(dRes.buf.toString("utf8")) : [];
+          const visits = clusterDaysIntoVisits(days, 2);
+          enriched[idx] = {
+            osm_id: p.osm_id,
+            name: p.name,
+            count: Number(p.count || 0),
+            cover: p.cover ?? null,
+            cover_etag: p.cover_etag ?? null,
+            totalDays: Array.isArray(days) ? days.length : 0,
+            visitCount: visits.length,
+            lastVisitDayId: visits[0]?.endDayId ?? null,
+            firstVisitDayId: visits[visits.length - 1]?.startDayId ?? null,
+            visits,
+          };
+        } catch {
+          enriched[idx] = {
+            osm_id: p.osm_id,
+            name: p.name,
+            count: Number(p.count || 0),
+            cover: p.cover ?? null,
+            cover_etag: p.cover_etag ?? null,
+            totalDays: 0,
+            visitCount: 0,
+            lastVisitDayId: null,
+            firstVisitDayId: null,
+            visits: [],
+          };
+        }
+      },
+    );
+
+    // Build curated Trips: exclude resident/home places (frequent daily locations)
+    const sortedByDays = [...enriched].sort((a, b) => b.totalDays - a.totalDays);
+    const homeOsmIds = new Set(
+      sortedByDays
+        .filter((p, i) => p.totalDays >= 40 || p.visitCount >= 12 || (i === 0 && p.totalDays >= 20))
+        .map((p) => p.osm_id),
+    );
+
+    const trips = [];
+    for (const place of enriched) {
+      if (homeOsmIds.has(place.osm_id)) continue;
+      for (const v of place.visits) {
+        if (v.photoCount < 8) continue;
+        trips.push({
+          id: `trip-${place.osm_id}-${v.startDayId}`,
+          osm_id: place.osm_id,
+          placeName: place.name,
+          startDayId: v.startDayId,
+          endDayId: v.endDayId,
+          daysCount: v.daysCount,
+          photoCount: v.photoCount,
+          dayIds: v.dayIds,
+          cover: place.cover,
+          cover_etag: place.cover_etag,
+        });
+      }
+    }
+    trips.sort((a, b) => b.endDayId - a.endDayId || b.photoCount - a.photoCount);
+
+    const placeMap = new Map(enriched.map((p) => [String(p.osm_id), p]));
+    const entry = {
+      expiresAt: Date.now() + 10 * 60 * 1000, // 10 minutes
+      places: enriched,
+      placeMap,
+      trips: trips.slice(0, 36),
+    };
+    insightsCache.set(userId, entry);
+    return entry;
+  })();
+
+  insightsInFlight.set(userId, task);
+  try {
+    return await task;
+  } finally {
+    insightsInFlight.delete(userId);
+  }
 }
 
 /* ---------------- Duplicate SQLite Reader ---------------- */
@@ -253,18 +270,35 @@ async function openDupDb(config, writable = false) {
   if (!sqlite || !sqlite.DatabaseSync) {
     return { available: false, reason: "node_sqlite_unavailable" };
   }
+  let stat;
+  try {
+    stat = fs.statSync(dbPath);
+  } catch {
+    return { available: false, reason: "index_not_found" };
+  }
+  const stamp = `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
   const handleKey = `${dbPath}:${writable ? "write" : "read"}`;
   let entry = dupDbHandles.get(handleKey);
+  if (entry && entry.stamp !== stamp) {
+    try {
+      entry.db.close();
+    } catch {
+      // ignore close error
+    }
+    dupDbHandles.delete(handleKey);
+    entry = null;
+  }
   if (!entry) {
     try {
       const db = new sqlite.DatabaseSync(dbPath, { readOnly: !writable });
       db.exec("PRAGMA busy_timeout = 5000");
-      entry = { db };
+      entry = { db, stamp };
       dupDbHandles.set(handleKey, entry);
     } catch (err) {
       return { available: false, reason: "open_failed", error: err?.message || String(err) };
     }
   }
+  if (!canReadIndex(entry.db, config)) return indexDenied;
   return { available: true, db: entry.db, dbPath };
 }
 
@@ -372,38 +406,49 @@ async function resolveExcludedIds(auth, config, helpers) {
   if (cached && cached.expiresAt > Date.now()) {
     return cached;
   }
+  const existing = excludedInFlight.get(userId);
+  if (existing) return existing;
 
-  const tagsRes = await helpers.ncRequest(
-    config.ncUrl,
-    auth.authHeader,
-    "GET",
-    "/apps/memories/api/clusters/tags",
-  );
-  const existingTags =
-    tagsRes.status === 200 ? JSON.parse(tagsRes.buf.toString("utf8")) : [];
-  const existingSet = new Set(
-    (Array.isArray(existingTags) ? existingTags : []).map((t) => String(t.name)),
-  );
+  const task = (async () => {
+    const tagsRes = await helpers.ncRequest(
+      config.ncUrl,
+      auth.authHeader,
+      "GET",
+      "/apps/memories/api/clusters/tags",
+    );
+    const existingTags =
+      tagsRes.status === 200 ? JSON.parse(tagsRes.buf.toString("utf8")) : [];
+    const existingSet = new Set(
+      (Array.isArray(existingTags) ? existingTags : []).map((t) => String(t.name)),
+    );
 
-  const hiddenIds = existingSet.has(HIDDEN_TAG_NAME)
-    ? await fetchFileIdsForTag(auth, config, helpers, HIDDEN_TAG_NAME)
-    : [];
+    const hiddenIds = existingSet.has(HIDDEN_TAG_NAME)
+      ? await fetchFileIdsForTag(auth, config, helpers, HIDDEN_TAG_NAME)
+      : [];
 
-  const clutterTagsPresent = DEFAULT_CLUTTER_TAGS.filter((t) => existingSet.has(t));
-  const clutterSet = new Set();
-  await helpers.runWithConcurrency(clutterTagsPresent, 4, async (tagName) => {
-    const list = await fetchFileIdsForTag(auth, config, helpers, tagName);
-    for (const id of list) clutterSet.add(id);
-  });
+    const clutterTagsPresent = DEFAULT_CLUTTER_TAGS.filter((t) => existingSet.has(t));
+    const clutterSet = new Set();
+    await helpers.runWithConcurrency(clutterTagsPresent, 4, async (tagName) => {
+      const list = await fetchFileIdsForTag(auth, config, helpers, tagName);
+      for (const id of list) clutterSet.add(id);
+    });
 
-  const entry = {
-    expiresAt: Date.now() + 90 * 1000,
-    hiddenIds,
-    clutterIds: Array.from(clutterSet),
-    clutterTags: clutterTagsPresent,
-  };
-  excludedCache.set(userId, entry);
-  return entry;
+    const entry = {
+      expiresAt: Date.now() + 90 * 1000,
+      hiddenIds,
+      clutterIds: Array.from(clutterSet),
+      clutterTags: clutterTagsPresent,
+    };
+    excludedCache.set(userId, entry);
+    return entry;
+  })();
+
+  excludedInFlight.set(userId, task);
+  try {
+    return await task;
+  } finally {
+    excludedInFlight.delete(userId);
+  }
 }
 
 /* ---------------- Ensure System Tag ---------------- */
@@ -782,7 +827,7 @@ export async function handleFeatureRequest(req, res, pathname, parsed, auth, con
     return true;
   }
 
-  // 8. GET /api/manage/trash/preview?href=... — safely stream trash image preview
+  // 8. GET /api/manage/trash/preview?href=... — safely stream trash media preview without buffering into memory
   if (pathname === "/api/manage/trash/preview" && req.method === "GET") {
     const href = String(parsed.searchParams.get("href") || "");
     const userEnc = encodeURIComponent(auth.user.id);
@@ -792,6 +837,15 @@ export async function handleFeatureRequest(req, res, pathname, parsed, auth, con
       return true;
     }
     try {
+      const targetUrl = new URL(href, config.ncUrl);
+      if (targetUrl.origin !== new URL(config.ncUrl).origin) {
+        sendJson(res, 403, { error: "非法预览路径" }, {}, req);
+        return true;
+      }
+      if (typeof helpers.streamDirectToNextcloud === "function") {
+        helpers.streamDirectToNextcloud(req, res, targetUrl, auth.authHeader, null);
+        return true;
+      }
       const imgRes = await ncRequest(config.ncUrl, auth.authHeader, "GET", href);
       if (imgRes.status !== 200) {
         res.writeHead(imgRes.status || 404);
@@ -1057,29 +1111,42 @@ export async function handleFeatureRequest(req, res, pathname, parsed, auth, con
          ORDER BY m.is_best DESC, (h.width * h.height) DESC, h.size DESC`,
       );
 
-      const groups = groupsRaw.map((g) => {
-        const members = memberStmt.all(g.group_id).map((m) => ({
-          fileid: Number(m.fileid),
-          basename: path.posix.basename(String(m.rel_path || "")),
-          relPath: String(m.rel_path || ""),
-          datetaken: String(m.datetaken || ""),
-          epoch: parseDatetakenEpoch(m.datetaken),
-          w: Number(m.width || 0),
-          h: Number(m.height || 0),
-          size: Number(m.size || 0),
-          etag: m.etag ? String(m.etag) : "",
-          isBest: Number(m.is_best) === 1,
-        }));
-        return {
-          groupId: String(g.group_id),
-          kind: String(g.kind),
-          itemCount: Number(g.item_count || members.length),
-          reclaimableBytes: Number(g.reclaimable_bytes || 0),
-          bestFileId: Number(g.best_fileid || members[0]?.fileid || 0),
-          avgDistance: Number(g.avg_distance || 0),
-          items: members,
-        };
-      });
+      let hiddenSet = new Set();
+      try {
+        const excl = await resolveExcludedIds(auth, config, helpers);
+        hiddenSet = new Set(excl.hiddenIds);
+      } catch {
+        // fallback if excluded lookup fails
+      }
+
+      const groups = groupsRaw
+        .map((g) => {
+          const members = memberStmt
+            .all(g.group_id)
+            .map((m) => ({
+              fileid: Number(m.fileid),
+              basename: path.posix.basename(String(m.rel_path || "")),
+              relPath: String(m.rel_path || ""),
+              datetaken: String(m.datetaken || ""),
+              epoch: parseDatetakenEpoch(m.datetaken),
+              w: Number(m.width || 0),
+              h: Number(m.height || 0),
+              size: Number(m.size || 0),
+              etag: m.etag ? String(m.etag) : "",
+              isBest: Number(m.is_best) === 1,
+            }))
+            .filter((m) => !hiddenSet.has(m.fileid));
+          return {
+            groupId: String(g.group_id),
+            kind: String(g.kind),
+            itemCount: members.length,
+            reclaimableBytes: Number(g.reclaimable_bytes || 0),
+            bestFileId: Number(g.best_fileid || members[0]?.fileid || 0),
+            avgDistance: Number(g.avg_distance || 0),
+            items: members,
+          };
+        })
+        .filter((g) => g.items.length >= 2);
 
       sendJson(res, 200, { available: true, groups }, {}, req);
     } catch (err) {

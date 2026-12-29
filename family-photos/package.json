@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "dev:lan": "vite --host 0.0.0.0",
-    "build": "tsc -b && vite build",
+    "check:lock": "node scripts/check-ui-lock.mjs",
+    "build": "tsc -b && npm run check:lock && vite build",
     "start": "node server/index.mjs",
     "preview": "node server/index.mjs"
   },

@@ -14,6 +14,7 @@ import {
   Info,
   Loader2,
   MapPin,
+  MoreHorizontal,
   Music,
   VolumeX,
   Pause,
@@ -60,7 +61,9 @@ import {
 } from "../lib/format";
 import { wgs84ToGcj02 } from "../lib/geo";
 import { isLocationTag } from "../lib/tagGroups";
+import { useLightboxGestures } from "../lib/useLightboxGestures";
 import type { CoverTarget, PhotoInfo, PhotoItem, PhotoTag, SystemTagItem } from "../types";
+import { LightboxMobileFooter, LightboxMoreSheet } from "./LightboxMobileChrome";
 
 interface LightboxProps {
   photos: PhotoItem[];
@@ -75,6 +78,7 @@ interface LightboxProps {
   onPhotoFavoriteChanged?: (fileid: number, favorite: boolean) => void;
   onPhotoHiddenChanged?: (fileid: number, hidden: boolean) => void;
   onCoverUpdated?: (target: CoverTarget, photo: PhotoItem) => void;
+  onRequestMore?: () => void;
 }
 
 function MiniAmap({ lat, lon }: { lat: number; lon: number }) {
@@ -127,12 +131,12 @@ export function Lightbox({
   onPhotoFavoriteChanged,
   onPhotoHiddenChanged,
   onCoverUpdated,
+  onRequestMore,
 }: LightboxProps) {
   const photo = photos[index];
   const [showInfo, setShowInfo] = useState(false);
   const [info, setInfo] = useState<PhotoInfo | null>(null);
   const [loadingInfo, setLoadingInfo] = useState(false);
-  const [zoom, setZoom] = useState(1);
   const [playingLive, setPlayingLive] = useState(false);
   const [chromeVisible, setChromeVisible] = useState(true);
 
@@ -142,6 +146,7 @@ export function Lightbox({
   const [tagBusyId, setTagBusyId] = useState<number | "new" | null>(null);
   const [coverBusyKey, setCoverBusyKey] = useState<string | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [moreSheetOpen, setMoreSheetOpen] = useState(false);
   const [deletingPhoto, setDeletingPhoto] = useState(false);
   const [favOverrides, setFavOverrides] = useState<Record<number, boolean>>({});
   const [favBusy, setFavBusy] = useState(false);
@@ -157,8 +162,19 @@ export function Lightbox({
 
   const tagInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const touchStartX = useRef<number | null>(null);
-  const touchStartY = useRef<number | null>(null);
+
+  const gestures = useLightboxGestures({
+    photoKey: photo?.fileid ?? 0,
+    disabled: Boolean(photo?.isvideo),
+    canPrev: index > 0,
+    canNext: index < photos.length - 1,
+    canDismiss: !showInfo,
+    onPrev: () => onChangeIndex(index - 1),
+    onNext: () => onChangeIndex(index + 1),
+    onDismiss: onClose,
+    onSingleTap: () => setChromeVisible((v) => !v),
+  });
+  const { zoom, setZoomLevel: setZoom } = gestures;
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -175,13 +191,20 @@ export function Lightbox({
     };
   }, []);
 
-  // Reset zoom and live photo state on photo change
+  // Reset live photo state on photo change
   useEffect(() => {
-    setZoom(1);
     setPlayingLive(false);
     setTagInput("");
     setConfirmDeleteOpen(false);
+    setMoreSheetOpen(false);
   }, [photo?.fileid]);
+
+  // Auto-load more photos when approaching the end of the loaded list
+  useEffect(() => {
+    if (onRequestMore && photos.length > 0 && index >= photos.length - 5) {
+      onRequestMore();
+    }
+  }, [index, photos.length, onRequestMore]);
 
   // Fetch EXIF & metadata (fixed: no PlacesBackend error!)
   useEffect(() => {
@@ -233,17 +256,25 @@ export function Lightbox({
     return () => controller.abort();
   }, [showInfo, allTags.length]);
 
-  // Preload adjacent high-res photos for instant arrow switching
+  // Let rapid swipes settle before requesting adjacent full-size images.
   useEffect(() => {
-    const preload = (idx: number) => {
-      const p = photos[idx];
-      if (!p || p.isvideo) return;
-      const img = new Image();
-      img.src = highResUrl(p.fileid, p.etag);
-    };
-    preload(index + 1);
-    preload(index - 1);
-  }, [photos, index]);
+    const connection = (navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string };
+    }).connection;
+    if (!visible || !photo || photo.isvideo || connection?.saveData ||
+        ['slow-2g', '2g'].includes(connection?.effectiveType ?? '')) return;
+
+    const timer = window.setTimeout(() => {
+      if (document.hidden) return;
+      for (const neighbor of [photos[index + 1], photos[index - 1]]) {
+        if (!neighbor || neighbor.isvideo) continue;
+        const img = new Image();
+        img.fetchPriority = "low";
+        img.src = highResUrl(neighbor.fileid, neighbor.etag);
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [photos, photo, index, visible]);
 
   // Keyboard shortcuts (ignored while typing inside an input)
   useEffect(() => {
@@ -515,7 +546,7 @@ export function Lightbox({
   }, [playing, musicEnabled, canPlayMusic]);
 
   useEffect(() => {
-    if (!slideshowPlaying || !visible) return;
+    if (!slideshowPlaying || !visible || photo?.isvideo) return;
     if (photos.length <= 1) {
       setSlideshowPlaying(false);
       return;
@@ -529,7 +560,7 @@ export function Lightbox({
       }
     }, 3500);
     return () => window.clearInterval(timer);
-  }, [slideshowPlaying, visible, index, photos.length, onChangeIndex]);
+  }, [slideshowPlaying, visible, photo?.isvideo, index, photos.length, onChangeIndex]);
 
   if (!photo) return null;
 
@@ -633,7 +664,60 @@ export function Lightbox({
       aria-label="照片预览"
     >
       <audio ref={musicRef} src="/slideshow.mp3" preload="none" loop />
-      {/* Top Bar */}
+      {/* Mobile Top Bar (<= 900px): clean Apple Photos style */}
+      <div className="lightbox__mobile-bar">
+        <button
+          type="button"
+          className="lb-btn lb-mobile-icon-btn"
+          onClick={onClose}
+          aria-label="返回"
+        >
+          <ChevronLeft size={21} strokeWidth={2.2} />
+        </button>
+
+        <div className="lightbox__mobile-title">
+          <div className="lightbox__date tnum">
+            {formatFullDateTime(info?.datetaken ?? photo.epoch)}
+          </div>
+          <div className="lightbox__sub tnum">
+            {index + 1} / {photos.length}
+            {info?.address_short ? ` · ${info.address_short}` : ""}
+          </div>
+        </div>
+
+        <div className="lightbox__mobile-right">
+          {photo.liveid && !photo.isvideo ? (
+            <button
+              type="button"
+              className={`lb-btn lb-mobile-live-btn ${playingLive ? "is-active" : ""}`}
+              onClick={() => setPlayingLive((v) => !v)}
+              aria-label="播放实况照片"
+            >
+              LIVE
+            </button>
+          ) : null}
+          {slideshowPlaying && (
+            <button
+              type="button"
+              className="lb-btn lb-mobile-icon-btn is-active"
+              onClick={() => setSlideshowPlaying(false)}
+              aria-label="暂停幻灯片"
+            >
+              <Pause size={16} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="lb-btn lb-mobile-icon-btn"
+            onClick={() => setMoreSheetOpen(true)}
+            aria-label="更多操作"
+          >
+            <MoreHorizontal size={19} />
+          </button>
+        </div>
+      </div>
+
+      {/* Desktop Top Bar (> 900px) */}
       <div className="lightbox__bar">
         <div className="lightbox__title-group">
           <div className="lightbox__date tnum">
@@ -707,7 +791,7 @@ export function Lightbox({
               {slideshowPlaying ? <Pause size={15} /> : <Play size={15} />}
             </button>
           )}
-          {photos.length > 1 && (
+          {photos.length > 1 && slideshowPlaying && (
             <button
               type="button"
               className={`lb-btn ${musicEnabled ? "is-active" : ""}`}
@@ -790,11 +874,17 @@ export function Lightbox({
           >
             <Info size={16} />
           </button>
-
-          <button type="button" className="lb-btn" onClick={onClose} title="关闭 (Esc)">
-            <X size={18} />
-          </button>
         </div>
+
+        <button
+          type="button"
+          className="lb-btn lightbox__close-pin"
+          onClick={onClose}
+          title="关闭 (Esc)"
+          aria-label="关闭"
+        >
+          <X size={18} />
+        </button>
       </div>
 
       {/* Subtle Toast Notification */}
@@ -809,27 +899,9 @@ export function Lightbox({
       <div className="lightbox__body">
         <div
           className="lightbox__stage"
-          onTouchStart={(e) => {
-            touchStartX.current = e.touches[0]?.clientX ?? null;
-            touchStartY.current = e.touches[0]?.clientY ?? null;
-          }}
-          onTouchEnd={(e) => {
-            const startX = touchStartX.current;
-            const startY = touchStartY.current;
-            const endX = e.changedTouches[0]?.clientX;
-            const endY = e.changedTouches[0]?.clientY;
-            touchStartX.current = null;
-            touchStartY.current = null;
-            if (startX === null || startY === null || endX === undefined || endY === undefined) return;
-            const dx = endX - startX;
-            const dy = endY - startY;
-            if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy)) {
-              if (dx > 0 && index > 0) onChangeIndex(index - 1);
-              if (dx < 0 && index < photos.length - 1) onChangeIndex(index + 1);
-            } else if (dy > 95 && Math.abs(dy) > Math.abs(dx) && !showInfo) {
-              onClose();
-            }
-          }}
+          onTouchStart={gestures.handleTouchStart}
+          onTouchMove={gestures.handleTouchMove}
+          onTouchEnd={gestures.handleTouchEnd}
           onClick={(e) => {
             if (e.target === e.currentTarget && !photo.isvideo) {
               setChromeVisible((v) => !v);
@@ -856,6 +928,15 @@ export function Lightbox({
               controls
               autoPlay
               playsInline
+              onEnded={() => {
+                if (!slideshowPlaying) return;
+                if (index < photos.length - 1) {
+                  onChangeIndex(index + 1);
+                } else {
+                  setSlideshowPlaying(false);
+                  setChromeVisible(true);
+                }
+              }}
             />
           ) : playingLive && photo.liveid ? (
             <video
@@ -870,16 +951,21 @@ export function Lightbox({
             <img
               key={photo.fileid}
               className="lightbox__media"
+              fetchPriority="high"
               src={highResUrl(photo.fileid, photo.etag)}
               alt={photo.basename}
+              draggable={false}
               style={{
-                transform: `scale(${zoom})`,
-                cursor: zoom > 1 ? "zoom-out" : "zoom-in",
+                transform: `translate3d(${gestures.panX + gestures.dragX}px, ${gestures.panY + gestures.dragY}px, 0) scale(${zoom})`,
+                transition: gestures.isDragging ? "none" : "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)",
+                opacity: gestures.dragY > 0 ? Math.max(0.35, 1 - gestures.dragY / 360) : 1,
+                cursor: zoom > 1 ? "grab" : "zoom-in",
+                touchAction: "none",
               }}
-              onClick={() => setChromeVisible((v) => !v)}
+              onClick={gestures.handleMediaClick}
               onDoubleClick={(e) => {
                 e.stopPropagation();
-                setZoom((z) => (z > 1 ? 1 : 2));
+                gestures.handleMediaDoubleClick();
               }}
             />
           )}
@@ -1197,6 +1283,47 @@ export function Lightbox({
         </div>
       )}
 
+      {/* Mobile Bottom Action Bar (<= 900px): thumb-zone 5 core actions */}
+      <LightboxMobileFooter
+        isFavorite={isFavorite}
+        favBusy={favBusy}
+        shareBusy={shareBusy}
+        showInfo={showInfo}
+        deletingPhoto={deletingPhoto}
+        onShare={() => void handleShareLink()}
+        onToggleFavorite={() => void handleToggleFavorite()}
+        onOpenTags={handleOpenTagEditor}
+        onToggleInfo={() => setShowInfo((s) => !s)}
+        onRequestDelete={() => setConfirmDeleteOpen(true)}
+      />
+
+      {/* Mobile More Actions Sheet */}
+      <LightboxMoreSheet
+        open={moreSheetOpen}
+        photo={photo}
+        photosCount={photos.length}
+        coverContext={coverContext}
+        coverBusyKey={coverBusyKey}
+        slideshowPlaying={slideshowPlaying}
+        musicEnabled={musicEnabled}
+        isHidden={isHidden}
+        hiddenBusy={hiddenBusy}
+        onClose={() => setMoreSheetOpen(false)}
+        onSetAsCover={(target) => void handleSetAsCover(target)}
+        onToggleSlideshow={() => {
+          if (!slideshowPlaying) {
+            if (musicEnabled && canPlayMusic) startMusic();
+            setChromeVisible(false);
+          }
+          setSlideshowPlaying(!slideshowPlaying);
+        }}
+        onToggleMusic={() => {
+          if (!musicEnabled && playing && canPlayMusic) startMusic();
+          setMusicEnabled(!musicEnabled);
+        }}
+        onToggleHidden={() => void handleToggleHidden()}
+      />
+
       {/* Delete Photo Confirmation Modal */}
       {confirmDeleteOpen && (
         <div
@@ -1225,7 +1352,7 @@ export function Lightbox({
             </div>
             <div className="ios-sheet__body">
               <p style={{ fontSize: 14, color: "var(--ink-2)", lineHeight: 1.55 }}>
-                将移入 Nextcloud 回收站，如需找回可随时在 Nextcloud 回收站中恢复。
+                将移入「最近删除」回收站，如需找回可随时在实用工具中一键恢复。
               </p>
               <button
                 type="button"

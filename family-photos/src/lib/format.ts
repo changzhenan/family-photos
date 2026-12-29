@@ -3,6 +3,11 @@ const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "�
 /**
  * Memories 的 dayid 是 UTC 纪元天数 (Math.floor(unix_sec / 86400))
  */
+export function dayIdToDate(dayid: number): Date | null {
+  if (!Number.isFinite(dayid) || dayid <= 0) return null;
+  return new Date(dayid * 86400 * 1000);
+}
+
 export function dayIdToYmd(dayid: number): { year: number; month: number; day: number; weekday: number } | null {
   if (!Number.isFinite(dayid) || dayid <= 0) return null;
   const d = new Date(dayid * 86400 * 1000);

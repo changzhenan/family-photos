@@ -10,23 +10,31 @@ import {
   X,
 } from "lucide-react";
 import {
+  fetchDays,
+  fetchExcludedIds,
   fetchOcrStatus,
   fetchPeople,
   fetchPlaces,
+  fetchSemanticStatus,
   fetchTags,
   searchOcr,
+  searchSemantic,
   thumbUrl,
 } from "../lib/api";
-import { formatCount } from "../lib/format";
+import { dayIdToDate, formatCount } from "../lib/format";
 import type {
+  DayBucket,
   OcrSearchResultItem,
   OcrStatus,
   PersonCluster,
   PhotoItem,
   PlaceCluster,
+  SemanticSearchResultItem,
+  SemanticStatus,
   TagCluster,
 } from "../types";
 import { IosNavBar } from "./IosNavBar";
+import { SemanticResultsSection } from "./SemanticResultsSection";
 
 interface SearchViewProps {
   query: string;
@@ -36,6 +44,7 @@ interface SearchViewProps {
   onOpenPerson?: (person: PersonCluster) => void;
   onOpenPlace?: (place: PlaceCluster) => void;
   onOpenTag?: (tag: TagCluster) => void;
+  onOpenDateRange?: (title: string, dayIds: number[]) => void;
   onOpenSettings: () => void;
 }
 
@@ -101,6 +110,7 @@ export function SearchView({
   onOpenPerson,
   onOpenPlace,
   onOpenTag,
+  onOpenDateRange,
   onOpenSettings,
 }: SearchViewProps) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -113,10 +123,21 @@ export function SearchView({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Local semantic visual search state
+  const [semanticStatus, setSemanticStatus] = useState<SemanticStatus | null>(null);
+  const [semanticResults, setSemanticResults] = useState<SemanticSearchResultItem[]>([]);
+  const [semanticTotal, setSemanticTotal] = useState(0);
+  const [semanticSearchedQuery, setSemanticSearchedQuery] = useState("");
+  const [semanticAvailable, setSemanticAvailable] = useState(false);
+  const [semanticLoading, setSemanticLoading] = useState(false);
+  const [semanticError, setSemanticError] = useState<string | null>(null);
+
   // Unified metadata indexes (People, Places, Tags)
   const [people, setPeople] = useState<PersonCluster[]>([]);
   const [places, setPlaces] = useState<PlaceCluster[]>([]);
   const [tags, setTags] = useState<TagCluster[]>([]);
+  const [days, setDays] = useState<DayBucket[]>([]);
+  const [hiddenIds, setHiddenIds] = useState<Set<number>>(() => new Set());
 
   useEffect(() => {
     const controller = new AbortController();
@@ -128,15 +149,27 @@ export function SearchView({
       })
       .catch(() => undefined);
 
+    fetchSemanticStatus(controller.signal)
+      .then((next) => {
+        if (controller.signal.aborted) return;
+        setSemanticStatus(next);
+        setSemanticAvailable(next.available);
+      })
+      .catch(() => undefined);
+
     Promise.allSettled([
       fetchPeople(controller.signal),
       fetchPlaces(controller.signal),
       fetchTags(controller.signal),
-    ]).then(([ppl, plc, tgs]) => {
+      fetchDays(undefined, controller.signal),
+      fetchExcludedIds(controller.signal),
+    ]).then(([ppl, plc, tgs, dys, excl]) => {
       if (controller.signal.aborted) return;
       if (ppl.status === "fulfilled") setPeople(ppl.value);
       if (plc.status === "fulfilled") setPlaces(plc.value);
       if (tgs.status === "fulfilled") setTags(tgs.value);
+      if (dys.status === "fulfilled") setDays(dys.value);
+      if (excl.status === "fulfilled") setHiddenIds(new Set(excl.value.hiddenIds));
     });
     return () => controller.abort();
   }, []);
@@ -147,13 +180,74 @@ export function SearchView({
     [trimmed],
   );
 
-  // Instant metadata matches across People, Places, and Tags
+  // Instant metadata matches across Dates, People, Places, and Tags (AND logic for multi-term)
+  const matchedDates = useMemo(() => {
+    if (!trimmed || days.length === 0) return [];
+    const nowYear = new Date().getFullYear();
+    const normalized = trimmed
+      .replace(/今年/g, String(nowYear))
+      .replace(/去年/g, String(nowYear - 1))
+      .replace(/前年/g, String(nowYear - 2));
+
+    const ymMatch = normalized.match(/(19\d{2}|20\d{2})\s*[年\-/.]\s*(1[0-2]|0?[1-9])\s*月?/);
+    const yMatch = normalized.match(/\b(19\d{2}|20\d{2})\b|(19\d{2}|20\d{2})年/);
+    const mOnlyMatch = !ymMatch && !yMatch ? normalized.match(/^(1[0-2]|0?[1-9])月$/) : null;
+
+    const out: Array<{ key: string; label: string; count: number; dayIds: number[] }> = [];
+
+    if (ymMatch) {
+      const targetY = Number(ymMatch[1]);
+      const targetM = Number(ymMatch[2]);
+      const hits = days.filter((b) => {
+        const d = dayIdToDate(b.dayid);
+        return d && d.getUTCFullYear() === targetY && d.getUTCMonth() + 1 === targetM;
+      });
+      if (hits.length > 0) {
+        out.push({
+          key: `${targetY}-${targetM}`,
+          label: `${targetY} 年 ${targetM} 月`,
+          count: hits.reduce((s, b) => s + b.count, 0),
+          dayIds: hits.map((b) => b.dayid),
+        });
+      }
+    } else if (yMatch) {
+      const targetY = Number(yMatch[1] || yMatch[2]);
+      const hits = days.filter((b) => {
+        const d = dayIdToDate(b.dayid);
+        return d && d.getUTCFullYear() === targetY;
+      });
+      if (hits.length > 0) {
+        out.push({
+          key: String(targetY),
+          label: `${targetY} 年全年`,
+          count: hits.reduce((s, b) => s + b.count, 0),
+          dayIds: hits.map((b) => b.dayid),
+        });
+      }
+    } else if (mOnlyMatch) {
+      const targetM = Number(mOnlyMatch[1]);
+      const hits = days.filter((b) => {
+        const d = dayIdToDate(b.dayid);
+        return d && d.getUTCMonth() + 1 === targetM;
+      });
+      if (hits.length > 0) {
+        out.push({
+          key: `m-${targetM}`,
+          label: `历年 ${targetM} 月`,
+          count: hits.reduce((s, b) => s + b.count, 0),
+          dayIds: hits.map((b) => b.dayid),
+        });
+      }
+    }
+    return out;
+  }, [trimmed, days]);
+
   const matchedPeople = useMemo(() => {
     if (terms.length === 0) return [];
     return people
       .filter((p) => {
         const name = (p.name || "").toLowerCase();
-        return name && terms.some((t) => name.includes(t));
+        return name && terms.every((t) => name.includes(t));
       })
       .slice(0, 6);
   }, [people, terms]);
@@ -163,7 +257,7 @@ export function SearchView({
     return places
       .filter((p) => {
         const name = (p.name || "").toLowerCase();
-        return name && terms.some((t) => name.includes(t));
+        return name && terms.every((t) => name.includes(t));
       })
       .slice(0, 8);
   }, [places, terms]);
@@ -173,13 +267,16 @@ export function SearchView({
     return tags
       .filter((t) => {
         const name = (t.name || "").toLowerCase();
-        return name && name !== "已隐藏" && terms.some((term) => name.includes(term));
+        return name && name !== "已隐藏" && terms.every((term) => name.includes(term));
       })
       .slice(0, 12);
   }, [tags, terms]);
 
   const hasMetadataMatches =
-    matchedPeople.length > 0 || matchedPlaces.length > 0 || matchedTags.length > 0;
+    matchedDates.length > 0 ||
+    matchedPeople.length > 0 ||
+    matchedPlaces.length > 0 ||
+    matchedTags.length > 0;
 
   useEffect(() => {
     if (!trimmed) {
@@ -219,9 +316,60 @@ export function SearchView({
     };
   }, [trimmed]);
 
-  const photos = useMemo(() => results.map(toPhotoItem), [results]);
+  const semanticReady = semanticStatus?.available ?? false;
+
+  useEffect(() => {
+    if (!trimmed || !semanticReady) {
+      setSemanticResults([]);
+      setSemanticTotal(0);
+      setSemanticSearchedQuery("");
+      setSemanticLoading(false);
+      setSemanticError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    setSemanticLoading(true);
+    setSemanticError(null);
+    const timer = window.setTimeout(() => {
+      searchSemantic(trimmed, controller.signal, 60)
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setSemanticAvailable(res.available);
+          setSemanticResults(res.results);
+          setSemanticTotal(res.total);
+          setSemanticSearchedQuery(res.query);
+          setSemanticError(res.available ? null : res.error || null);
+          setSemanticLoading(false);
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          setSemanticError(err instanceof Error ? err.message : "语义搜索失败");
+          setSemanticLoading(false);
+        });
+    }, 280);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [trimmed, semanticReady]);
+
+  const visibleResults = useMemo(
+    () => (hiddenIds.size === 0 ? results : results.filter((r) => !hiddenIds.has(r.fileid))),
+    [results, hiddenIds],
+  );
+  const visibleSemanticResults = useMemo(
+    () =>
+      hiddenIds.size === 0
+        ? semanticResults
+        : semanticResults.filter((r) => !hiddenIds.has(r.fileid)),
+    [semanticResults, hiddenIds],
+  );
+  const photos = useMemo(() => visibleResults.map(toPhotoItem), [visibleResults]);
   const indexMissing = !available || (status !== null && !status.available);
-  const showSkeleton = loading && results.length === 0 && !hasMetadataMatches;
+  const hasAnyVisualHit = visibleSemanticResults.length > 0 || semanticLoading;
+  const showSkeleton = loading && results.length === 0 && !hasMetadataMatches && !hasAnyVisualHit;
 
   return (
     <div className="search-page">
@@ -235,7 +383,7 @@ export function SearchView({
             <input
               ref={inputRef}
               className="ios-search-field__input search-page__input"
-              placeholder="搜人物、地点、标签或画面文字（发票、车牌、招牌…）"
+              placeholder="搜人物、地点、标签、画面内容（圣诞、海边、猫…）或文字"
               value={query}
               onChange={(e) => onQueryChange(e.target.value)}
               autoFocus
@@ -314,20 +462,45 @@ export function SearchView({
               </div>
               <h3>一站式聚合搜索</h3>
               <p>
-                {status?.available
-                  ? `支持人物、地点、标签与 ${formatCount(status.indexed)} 张照片的离线文字检索（${formatCount(status.withText)} 张含文字）`
-                  : "输入人物、地点、标签关键词即可直达；运行 ocr_index.py 后还可搜画面文字。"}
+                {semanticStatus?.available && status?.available
+                  ? `已启用本地智能搜图（${formatCount(semanticStatus.indexed)} 张画面理解）与文字识别（${formatCount(status.withText)} 张含文字），支持人物、地点、年份、标签一站直达。`
+                  : semanticStatus?.available
+                    ? `已启用本地智能搜图（${formatCount(semanticStatus.indexed)} 张画面理解），支持人物、地点、年份、标签与任意场景词搜索。`
+                    : status?.available
+                      ? `支持人物、地点、年份、标签与 ${formatCount(status.indexed)} 张照片的离线文字检索（${formatCount(status.withText)} 张含文字）`
+                      : "输入人物、地点、年份（如 2024、2024年5月、去年）或标签关键词即可直达。"}
               </p>
               <p className="search-empty__hint">
-                可输入多个关键词（如「发票」「西湖」「毕业照」「车牌」），用空格分隔。
+                可输入场景或物体（如「圣诞」「海边」「蛋糕」「雪人」），也可搜「发票」「车牌」「西湖」。
               </p>
             </div>
           </div>
         )}
 
-        {/* Instant Unified Matches: People / Places / Tags */}
+        {/* Instant Unified Matches: Dates / People / Places / Tags */}
         {trimmed && hasMetadataMatches && (
           <div className="unified-matches">
+            {matchedDates.length > 0 && (
+              <div className="search-suggest-block">
+                <h4 className="search-suggest-title">
+                  <Calendar size={13} /> 匹配时间
+                </h4>
+                <div className="search-chip-row">
+                  {matchedDates.map((d) => (
+                    <button
+                      key={d.key}
+                      type="button"
+                      className="search-chip search-chip--accent"
+                      onClick={() => onOpenDateRange?.(d.label, d.dayIds)}
+                    >
+                      <span>{d.label}</span>
+                      <span className="search-chip__cnt tnum">{formatCount(d.count)} 张</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {matchedPeople.length > 0 && (
               <div className="search-suggest-block">
                 <h4 className="search-suggest-title">
@@ -393,6 +566,20 @@ export function SearchView({
           </div>
         )}
 
+        {/* Semantic Visual Search Results */}
+        {trimmed && (
+          <SemanticResultsSection
+            query={trimmed}
+            searchedQuery={semanticSearchedQuery}
+            results={visibleSemanticResults}
+            total={semanticTotal}
+            loading={semanticLoading}
+            error={semanticError}
+            available={semanticAvailable}
+            onOpenPhoto={onOpenPhoto}
+          />
+        )}
+
         {/* OCR Full-Text Results */}
         {trimmed && !indexMissing && (
           <>
@@ -429,19 +616,19 @@ export function SearchView({
               </div>
             )}
 
-            {!showSkeleton && !error && results.length === 0 && !loading && !hasMetadataMatches && (
+            {!showSkeleton && !error && visibleResults.length === 0 && !loading && !hasMetadataMatches && !hasAnyVisualHit && (
               <div className="empty-state search-empty">
                 <div className="empty-state__icon">
                   <Search size={26} strokeWidth={1.6} />
                 </div>
                 <h3>没有找到相关内容</h3>
-                <p>试试更短的关键词，或搜索人物名、地点名、标签名。</p>
+                <p>试试更短的关键词，或搜索人物名、地点名、年份或标签名。</p>
               </div>
             )}
 
-            {!showSkeleton && results.length > 0 && (
+            {!showSkeleton && visibleResults.length > 0 && (
               <div className={`ocr-results-grid ${loading ? "is-loading" : ""}`}>
-                {results.map((item, idx) => (
+                {visibleResults.map((item, idx) => (
                   <button
                     key={item.fileid}
                     type="button"
@@ -477,15 +664,13 @@ export function SearchView({
           </>
         )}
 
-        {trimmed && indexMissing && !hasMetadataMatches && (
+        {trimmed && indexMissing && !hasMetadataMatches && !hasAnyVisualHit && (
           <div className="empty-state search-empty">
             <div className="empty-state__icon">
               <ImageIcon size={26} strokeWidth={1.6} />
             </div>
             <h3>没有匹配的人物、地点或标签</h3>
-            <p>
-              运行 <code>python3 ai-tagger/ocr_index.py</code> 后还可搜索照片画面中的文字。
-            </p>
+            <p>开启本地文字识别索引后，还可直接搜索照片画面中的文字。</p>
           </div>
         )}
       </div>

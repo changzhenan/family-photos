@@ -8,8 +8,9 @@ import {
   SfMemoriesIcon,
 } from "./components/SfIcons";
 import { TimelineView } from "./components/TimelineView";
-import { fetchBootstrap, logout } from "./lib/api";
+import { fetchBootstrap, logout, setUnauthorizedHandler } from "./lib/api";
 import { clearAllClientCaches } from "./lib/cache";
+import { hasHiddenPin, isHiddenUnlocked } from "./lib/preferences";
 import {
   buildRouteUrl,
   getDocumentTitle,
@@ -27,7 +28,6 @@ import type {
   CoverTarget,
   DayBucket,
   DrilldownState,
-  MediaFilter,
   PersonCluster,
   PhotoItem,
   PhotoTag,
@@ -69,6 +69,7 @@ interface LightboxState {
   photos: PhotoItem[];
   index: number;
   coverContext?: CoverTarget | null;
+  onRequestMore?: () => Promise<PhotoItem[]>;
 }
 
 function getInitialBootstrapFilter(route: NavRouteState): {
@@ -118,8 +119,41 @@ function AppShell() {
   const routeRef = useRef(route);
   routeRef.current = route;
 
+  const scrollPositionsRef = useRef<Map<string, number>>(new Map());
+
   const lightboxOpenRef = useRef(false);
   lightboxOpenRef.current = lightbox !== null;
+
+  // Global 401 handler: automatically return to login screen on expired session
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      clearAllClientCaches();
+      setBootstrapDays(null);
+      setLightbox(null);
+      setSession((prev) =>
+        prev && prev.authenticated ? { ...prev, authenticated: false, user: null } : prev,
+      );
+    });
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
+  // Guard direct URL access to "已隐藏" tag drilldown -> force PIN check via utilities/hidden
+  useEffect(() => {
+    if (
+      route.drilldown?.filter.tags === "已隐藏" &&
+      hasHiddenPin() &&
+      !isHiddenUnlocked()
+    ) {
+      const redirected: NavRouteState = {
+        tab: "utilities",
+        mediaFilter: route.mediaFilter,
+        drilldown: null,
+        utilitySection: "hidden",
+      };
+      window.history.replaceState({ fpNav: true }, "", buildRouteUrl(redirected));
+      setRoute(redirected);
+    }
+  }, [route]);
 
   // Single combined bootstrap call: verifies session + loads initial days + warms first-screen thumbs
   useEffect(() => {
@@ -174,6 +208,14 @@ function AppShell() {
       const fromUrl = parseRouteFromSearch(window.location.search);
       if (fromUrl) {
         setRoute((prev) => (routesEqual(prev, fromUrl) ? prev : fromUrl));
+        const savedY = scrollPositionsRef.current.get(buildRouteUrl(fromUrl));
+        if (typeof savedY === "number") {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              window.scrollTo({ top: savedY, behavior: "instant" as ScrollBehavior });
+            });
+          });
+        }
       }
     };
     window.addEventListener("popstate", onPopState);
@@ -199,10 +241,12 @@ function AppShell() {
   const switchTab = useCallback(
     (next: AppTab) => {
       const cur = routeRef.current;
+      scrollPositionsRef.current.set(buildRouteUrl(cur), window.scrollY);
       const nextRoute: NavRouteState = {
         tab: next,
-        mediaFilter: cur.mediaFilter,
+        mediaFilter: "all",
         drilldown: null,
+        ...(next === "utilities" ? { utilitySection: "hub" as UtilitySection } : {}),
       };
       commitRoute(nextRoute, "push");
       window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
@@ -210,25 +254,41 @@ function AppShell() {
     [commitRoute],
   );
 
-  const handleMediaFilterChange = useCallback(
-    (nextMedia: MediaFilter) => {
-      const cur = routeRef.current;
-      const nextRoute: NavRouteState = {
-        ...cur,
-        mediaFilter: nextMedia,
-      };
-      commitRoute(nextRoute, "replace");
-    },
-    [commitRoute],
-  );
-
   const openPhoto = useCallback(
-    (photos: PhotoItem[], index: number, coverContext?: CoverTarget | null) => {
+    (
+      photos: PhotoItem[],
+      index: number,
+      coverContext?: CoverTarget | null,
+      onRequestMore?: () => Promise<PhotoItem[]>,
+    ) => {
       window.history.pushState({ fpLightbox: true }, "");
-      setLightbox({ photos, index, coverContext: coverContext ?? null });
+      setLightbox({ photos, index, coverContext: coverContext ?? null, onRequestMore });
     },
     [],
   );
+
+  const lightboxMoreBusyRef = useRef(false);
+  const handleLightboxRequestMore = useCallback(() => {
+    const cur = lightbox;
+    if (!cur?.onRequestMore || lightboxMoreBusyRef.current) return;
+    lightboxMoreBusyRef.current = true;
+    void cur
+      .onRequestMore()
+      .then((extra) => {
+        if (!Array.isArray(extra) || extra.length === 0) return;
+        setLightbox((prev) => {
+          if (!prev) return null;
+          const seen = new Set(prev.photos.map((p) => p.fileid));
+          const appended = extra.filter((p) => !seen.has(p.fileid));
+          if (appended.length === 0) return prev;
+          return { ...prev, photos: [...prev.photos, ...appended] };
+        });
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        lightboxMoreBusyRef.current = false;
+      });
+  }, [lightbox]);
 
   const closeLightbox = useCallback(() => {
     setLightbox(null);
@@ -240,6 +300,7 @@ function AppShell() {
   const openDrilldown = useCallback(
     (next: DrilldownState) => {
       const cur = routeRef.current;
+      scrollPositionsRef.current.set(buildRouteUrl(cur), window.scrollY);
       const nextRoute: NavRouteState = {
         ...cur,
         drilldown: next,
@@ -252,6 +313,7 @@ function AppShell() {
 
   const openSearch = useCallback(() => {
     const cur = routeRef.current;
+    scrollPositionsRef.current.set(buildRouteUrl(cur), window.scrollY);
     const nextRoute: NavRouteState = {
       tab: "search",
       mediaFilter: cur.mediaFilter,
@@ -469,6 +531,18 @@ function AppShell() {
         next.add(fileid);
         return next;
       });
+      setLightbox((prev) => {
+        if (!prev) return null;
+        const nextPhotos = prev.photos.filter((p) => p.fileid !== fileid);
+        if (nextPhotos.length === 0) {
+          if (window.history.state?.fpLightbox) {
+            window.history.back();
+          }
+          return null;
+        }
+        const nextIdx = Math.min(prev.index, nextPhotos.length - 1);
+        return { ...prev, photos: nextPhotos, index: nextIdx };
+      });
     }
   }, []);
 
@@ -517,8 +591,8 @@ function AppShell() {
   const isMapFullBleed = tab === "map" && !drilldown;
   const isLibraryActive = (tab === "library" && !drilldown) || tab === "search";
   const isMapActive = tab === "map" && !drilldown;
-  const isExploreActive = (tab === "explore" || tab === "utilities") && !drilldown;
-  const isDiscoverActive = (tab === "people" || tab === "tags") && !drilldown;
+  const isExploreActive = tab === "explore" && !drilldown;
+  const isDiscoverActive = (tab === "people" || tab === "tags" || tab === "utilities") && !drilldown;
 
   return (
     <div className="shell">
@@ -542,11 +616,9 @@ function AppShell() {
           <TimelineView
             title="图库"
             initialDays={bootstrapDays}
-            removedFileIds={deletedFileIds}
+            removedFileIds={combinedRemovedIds}
             favoriteOverrides={favoriteOverrides}
-            showMediaFilters
             mediaFilter={mediaFilter}
-            onMediaFilterChange={handleMediaFilterChange}
             onOpenSearch={openSearch}
             onOpenPhoto={openPhoto}
             onOpenSettings={handleOpenSettings}
@@ -561,6 +633,14 @@ function AppShell() {
               onOpenPerson={openPerson}
               onOpenPlace={openPlace}
               onOpenTag={openTag}
+              onOpenDateRange={(title, dayIds) =>
+                openDrilldown({
+                  title,
+                  subtitle: "时间筛选",
+                  filter: {},
+                  dayIds,
+                })
+              }
               onOpenSettings={handleOpenSettings}
             />
           </Suspense>
@@ -568,8 +648,9 @@ function AppShell() {
           <Suspense fallback={<RouteFallback />}>
             <UtilitiesView
               section={route.utilitySection ?? "hub"}
+              removedFileIds={combinedRemovedIds}
               onChangeSection={(next) => openUtility(next)}
-              onBack={() => switchTab("explore")}
+              onBack={() => switchTab("people")}
               onOpenTagName={openTagName}
               onOpenMediaFilter={openMediaFilterFromUtility}
               onOpenPhoto={openPhoto}
@@ -604,10 +685,10 @@ function AppShell() {
         ) : (
           <div className="discover-page">
             <IosNavBar
-              title="发现"
+              title="相簿"
               onOpenSettings={handleOpenSettings}
               belowTitle={
-                <div className="ios-segmented discover-segmented" role="tablist" aria-label="发现分类">
+                <div className="ios-segmented discover-segmented" role="tablist" aria-label="相簿分类">
                   <button
                     type="button"
                     role="tab"
@@ -625,6 +706,15 @@ function AppShell() {
                     onClick={() => switchTab("tags")}
                   >
                     标签
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={false}
+                    className="ios-segmented__btn"
+                    onClick={() => openUtility("hub")}
+                  >
+                    工具
                   </button>
                 </div>
               }
@@ -667,7 +757,7 @@ function AppShell() {
           aria-current={isExploreActive ? "page" : undefined}
         >
           <SfMemoriesIcon size={24} filled={isExploreActive} />
-          <span>精选</span>
+          <span>回忆</span>
         </button>
         <button
           type="button"
@@ -676,7 +766,7 @@ function AppShell() {
           aria-current={isDiscoverActive ? "page" : undefined}
         >
           <SfDiscoverIcon size={24} filled={isDiscoverActive} />
-          <span>发现</span>
+          <span>相簿</span>
         </button>
       </nav>
 
@@ -708,6 +798,7 @@ function AppShell() {
             onPhotoDeleted={handleLightboxPhotoDeleted}
             onPhotoFavoriteChanged={handleLightboxPhotoFavoriteChanged}
             onPhotoHiddenChanged={handleLightboxPhotoHiddenChanged}
+            onRequestMore={lightbox.onRequestMore ? handleLightboxRequestMore : undefined}
           />
         </Suspense>
       )}

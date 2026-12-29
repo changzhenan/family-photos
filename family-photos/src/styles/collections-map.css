@@ -1,0 +1,707 @@
+/* ---------------- Explore (Apple Memories Magazine) ---------------- */
+
+.hero-memory-section {
+  margin-bottom: 8px;
+}
+
+.hero-memory-skeleton {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  border-radius: 20px;
+  margin-bottom: 12px;
+}
+
+.hero-memory {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  max-height: 520px;
+  border-radius: 20px;
+  overflow: hidden;
+  background: var(--surface-3);
+  text-align: left;
+  transition: transform var(--dur) var(--ease-spring);
+}
+
+.hero-memory:active {
+  transform: scale(0.99);
+}
+
+.hero-memory__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 420ms var(--ease-spring);
+}
+
+.hero-memory:hover .hero-memory__img {
+  transform: scale(1.025);
+}
+
+.hero-memory__scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0) 34%,
+    rgba(0, 0, 0, 0.25) 64%,
+    rgba(0, 0, 0, 0.72) 100%
+  );
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 24px 22px 20px;
+  color: #ffffff;
+}
+
+.hero-memory__kicker {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: rgba(255, 255, 255, 0.84);
+}
+
+.hero-memory__title {
+  margin-top: 3px;
+  font-family: var(--font-display);
+  font-size: 28px;
+  line-height: 1.15;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: #ffffff;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
+}
+
+.hero-memory__sub {
+  margin-top: 4px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.84);
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 28px 0 12px;
+}
+
+.section-head h2 {
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+.section-head__link {
+  font-size: 14.5px;
+  font-weight: 500;
+  color: var(--accent);
+}
+
+.section-head__link:hover {
+  opacity: 0.8;
+}
+
+.memory-strip {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: none;
+}
+
+.memory-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.memory-hero-card {
+  position: relative;
+  flex: 0 0 230px;
+  height: 284px;
+  border-radius: 18px;
+  overflow: hidden;
+  background: var(--surface-3);
+  text-align: left;
+  transition: transform var(--dur) var(--ease-spring);
+}
+
+.memory-hero-card:hover {
+  transform: translateY(-2px);
+}
+
+.memory-hero-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.memory-hero-card__grad {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0) 42%, rgba(0, 0, 0, 0.74) 100%);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 16px;
+  color: #ffffff;
+}
+
+.memory-hero-card__kicker {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.84;
+}
+
+.memory-hero-card__title {
+  margin-top: 2px;
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.memory-hero-card__sub {
+  margin-top: 2px;
+  font-size: 12px;
+  opacity: 0.84;
+}
+
+.explore-footer {
+  margin-top: 38px;
+  padding: 12px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* ---------------- Borderless Photo-First Cards (Places & Tags) ---------------- */
+
+.photo-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 12px;
+}
+
+.photo-overlay-skeleton {
+  aspect-ratio: 4 / 3;
+  border-radius: 14px;
+}
+
+.photo-overlay-card {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--surface-3);
+  text-align: left;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition: transform var(--dur) var(--ease-spring);
+}
+
+.photo-overlay-card:active {
+  transform: scale(0.98);
+}
+
+.photo-overlay-card img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 340ms var(--ease-spring);
+}
+
+.photo-overlay-card:hover img {
+  transform: scale(1.04);
+}
+
+.photo-overlay-card__scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0) 44%,
+    rgba(0, 0, 0, 0.68) 100%
+  );
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 12px 13px 11px;
+  color: #ffffff;
+  pointer-events: none;
+}
+
+.photo-overlay-card__title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.photo-overlay-card__meta {
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+/* ---------------- Borderless Apple Circular Portraits (People) ---------------- */
+
+.people-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 22px 16px;
+}
+
+.person-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  background: transparent;
+  border: 0;
+  padding: 2px 4px;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition: transform var(--dur) var(--ease-spring);
+}
+
+.person-item:hover {
+  transform: translateY(-2px);
+}
+
+.person-item:active {
+  transform: scale(0.96);
+}
+
+.person-item__avatar {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--surface-3);
+  margin-bottom: 8px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+}
+
+.person-item__avatar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 0.5px solid var(--line);
+  pointer-events: none;
+}
+
+.person-item__avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 300ms var(--ease-spring);
+}
+
+.person-item:hover .person-item__avatar img {
+  transform: scale(1.04);
+}
+
+.person-item__name {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.person-item__count {
+  margin-top: 1px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.person-skeleton {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.person-skeleton__circle {
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+}
+
+.person-skeleton__line {
+  width: 56px;
+  height: 12px;
+  aspect-ratio: auto;
+  border-radius: 6px;
+}
+
+/* ---------------- Map Page (Calm Whitesmoke Basemap & Glass HUD) ---------------- */
+
+.map-page {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 360px;
+  overflow: hidden;
+  background: var(--bg-elevated);
+}
+
+.map-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+}
+
+/*
+ * Gentle, crisp color grading applied ONLY to individual 256x256 tiles
+ * (never on .leaflet-tile-pane), avoiding the iOS Safari WebKit compositor bug.
+ * Preserves full contrast & clean water/park colors while gently taming loud highway saturation.
+ */
+:root[data-theme="light"] .map-page--standard .leaflet-tile,
+.mini-map-box .leaflet-tile {
+  filter: saturate(68%) brightness(101%) contrast(102%);
+}
+
+:root[data-theme="dark"] .map-page--standard .leaflet-tile {
+  filter: invert(92%) hue-rotate(196deg) brightness(86%) contrast(108%) saturate(55%);
+}
+
+/* Floating Glass Map Controls */
+.map-hud-top {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 12px);
+  left: 14px;
+  right: 14px;
+  z-index: 400;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.map-hud-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+  min-width: 0;
+}
+
+.map-glass-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  background: var(--tabbar-bg);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border: 0.5px solid var(--tabbar-border);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.map-circle-pill {
+  width: 34px;
+  padding: 0;
+  justify-content: center;
+}
+
+.map-style-switch {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 3px;
+  border-radius: var(--r-pill);
+  background: var(--tabbar-bg);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border: 0.5px solid var(--tabbar-border);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.08);
+}
+
+.map-style-switch__btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--r-pill);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+  transition: all var(--dur-fast) var(--ease-out);
+}
+
+.map-style-switch__btn.is-active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+:root[data-theme="dark"] .map-style-switch__btn.is-active {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.map-place-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(600px, calc(100vw - 400px));
+  overflow-x: auto;
+  scrollbar-width: none;
+  pointer-events: auto;
+}
+
+.map-place-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.map-place-chip {
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: var(--r-pill);
+  background: var(--tabbar-bg);
+  backdrop-filter: saturate(180%) blur(18px);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+  border: 0.5px solid var(--tabbar-border);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.map-place-chip:hover {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: transparent;
+}
+
+.map-place-chip__n {
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+/* Refined Apple Photos Map Pin (2.5px pure white border + compact count badge) */
+.apple-pin-wrapper {
+  background: transparent !important;
+  border: 0 !important;
+}
+
+.apple-pin {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  border-radius: 12px;
+  background: #ffffff;
+  padding: 2.5px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  transition: transform 180ms var(--ease-spring), box-shadow 180ms ease;
+  cursor: pointer;
+}
+
+.apple-pin:hover {
+  transform: scale(1.1) translateY(-2px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.3);
+  z-index: 999;
+}
+
+.apple-pin__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 9.5px;
+  background: #e5e5ea;
+}
+
+.apple-pin__fallback {
+  width: 100%;
+  height: 100%;
+  border-radius: 9.5px;
+  background: linear-gradient(145deg, #0a84ff 0%, #5856d6 100%);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.apple-pin__caret {
+  position: absolute;
+  left: 50%;
+  bottom: -5px;
+  transform: translateX(-50%) rotate(45deg);
+  width: 10px;
+  height: 10px;
+  background: #ffffff;
+  border-radius: 2px;
+  box-shadow: 2px 2px 4px rgba(0, 0, 0, 0.12);
+  z-index: -1;
+}
+
+.apple-pin__count {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #007aff;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  box-shadow: 0 1.5px 5px rgba(0, 122, 255, 0.35), 0 0 0 1.5px #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet-grabber {
+  display: none;
+}
+
+/* Map Photo Drawer */
+.map-drawer {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 60px);
+  right: 16px;
+  bottom: 84px;
+  width: 380px;
+  max-width: calc(100vw - 32px);
+  z-index: 450;
+  display: flex;
+  flex-direction: column;
+  border-radius: 20px;
+  background: var(--glass-strong);
+  backdrop-filter: saturate(180%) blur(26px);
+  -webkit-backdrop-filter: saturate(180%) blur(26px);
+  border: 0.5px solid var(--line);
+  box-shadow: var(--shadow-popover);
+  overflow: hidden;
+  animation: slideInRight 240ms var(--ease-spring);
+}
+
+@keyframes slideInRight {
+  from { opacity: 0; transform: translateX(20px) scale(0.98); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+
+.map-drawer__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 0.5px solid var(--line);
+}
+
+.map-drawer__body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.map-drawer__grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+}
+
+.map-drawer__tile {
+  aspect-ratio: 1 / 1;
+  border-radius: 4px;
+  overflow: hidden;
+  position: relative;
+  background: var(--surface-3);
+}
+
+.map-drawer__tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.leaflet-control-attribution {
+  display: none !important;
+}
+
+.leaflet-bottom.leaflet-left {
+  bottom: 82px;
+  left: 8px;
+}
+
+/* ---------------- Native Frosted Glass Bottom Tab Bar ---------------- */
+
+.tabbar {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  z-index: 90;
+  display: inline-grid;
+  grid-template-columns: repeat(4, minmax(72px, 1fr));
+  gap: 4px;
+  padding: 6px 12px;
+  border-radius: var(--r-pill);
+  background: var(--tabbar-bg);
+  backdrop-filter: saturate(180%) blur(20px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  border: 0.5px solid var(--tabbar-border);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.12);
+}
+
+.tabbar__btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--tab-inactive);
+  transition: color var(--dur-fast) ease, transform var(--dur-fast) var(--ease-spring);
+}
+
+.tabbar__btn:hover {
+  color: var(--ink);
+}
+
+.tabbar__btn:active {
+  transform: scale(0.93);
+}
+
+.tabbar__btn.is-active {
+  color: var(--accent);
+  font-weight: 600;
+}

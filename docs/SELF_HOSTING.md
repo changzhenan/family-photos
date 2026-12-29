@@ -7,29 +7,29 @@
 3. 部署本仓库的 **家庭相册 PWA（前端 + 轻量代理）**
 4. 使用 **Tailscale Serve** 等方式实现安全的内网穿透 / 远程访问
 
-> 本仓库只包含前端与代理服务代码；AI 打标脚本与个人数据（家人姓名、住址、参考人脸库等）不随仓库开源。文中的脚本流程与参数供自行实现或私有部署时参考。所有命令中的 `<...>` 均为占位符，请替换为你的实际值。
+> 先完成第 1 和第 3 节，确认能登录并浏览照片，再按第 2 节启用需要的增强功能。仓库提供通用程序和示例配置，照片、模型、应用密码、人脸样本与私人规则均由部署者自行准备。替换文中所有占位符。
 
 ---
 
 ## 0. 总体架构
 
 ```text
-手机 Nextcloud App ──HTTP 8080──▶ Nextcloud ──▶ MariaDB / Redis
+手机 Nextcloud App ──HTTPS 8443─▶ Caddy ──▶ Nextcloud ──▶ MariaDB / Redis
 手机 Memories App  ──HTTPS 8443─▶ Caddy（自签证书）──▶ Nextcloud
 电脑 / 手机浏览器 ──HTTPS──────▶ 家庭相册 PWA（本仓库）──▶ Nextcloud Memories / SystemTags API
                                         ▲
                                         └── 仅通过 Tailscale / 内网访问
 
-本地离线 AI 打标（可选）
-  InsightFace buffalo_l（人脸检测/比对） + Qwen3-VL 4B（画面分类）
-  Apple Vision OCR（macOS 仅，本地文字提取与搜索）
-  读取照片文件与 Nextcloud 数据库 ──写入──▶ Nextcloud SystemTags 标签
-  本地 OCR 索引 ──读取──▶ 相册前端「搜索照片中的文字」
+本机 ai-tools/（可选）
+  WebDAV 读取授权目录 → SigLIP 2 画面向量 / Apple Vision OCR / 重复照片分组
+                       → 本地 SQLite 索引 → 相册搜索和工具
+  目录、日期与 GPS 规则 / InsightFace / Qwen3-VL → 本地候选
+                       → 人工复核 → 显式写回系统标签
 ```
 
 核心原则：
 
-- **安全可控的轻量整理**：本仓库的相册 PWA 默认以浏览为主，并仅开放受控的标签编辑、封面设置与照片移入 Nextcloud 回收站能力（沿用 Nextcloud 原生权限）；上传、共享等完整管理操作仍回到 Nextcloud。
+- **权限**：相册支持分享、标签管理、移动到回收站、恢复及永久删除等操作。免登录会让所有能访问相册的人使用同一个账号，请优先使用独立登录。
 - **数据在自己手里**：照片在本地硬盘，Nextcloud 与 AI 模型均本地运行。
 - **不暴露公网**：推荐用 Tailscale 组成私有网络访问，而不是把端口映射到公网。
 
@@ -112,7 +112,7 @@ services:
       PHP_UPLOAD_LIMIT: 4G
       TZ: Asia/Shanghai
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     volumes:
       - ./html:/var/www/html
 
@@ -166,7 +166,7 @@ https://<LAN_IP>:8443, https://localhost:8443 {
 ```bash
 cd family-album
 docker compose up -d
-docker compose logs -f app
+docker compose logs -f app  # 就绪后按 Ctrl+C 退出日志查看
 ```
 
 等待服务就绪：
@@ -194,7 +194,7 @@ docker exec -u www-data nextcloud-app php occ app:install recognize || \
 
 在 Nextcloud 网页端：
 
-1. 新建文件夹 `Photos`，把需要纳入相册的照片/视频放入其中（或从旧硬盘复制到 `family-album/html/data/<用户>/files/Photos/`，建议用 `rsync -a` 保留修改时间）。
+1. 新建文件夹 `Photos`，把需要纳入相册的照片/视频放入其中（或从旧硬盘复制到 `family-album/html/data/<用户>/files/Photos/`，确保容器内 Web 用户有读写权限，建议保留修改时间）。
 2. 扫描文件：`docker exec -u www-data nextcloud-app php occ files:scan --all`
 3. 在 Memories 设置中把时间线目录设为 `/Photos`。
 
@@ -215,21 +215,23 @@ docker exec -u www-data nextcloud-app php occ background:cron
 docker exec -u www-data nextcloud-app php occ memories:index
 ```
 
+**人物页验收**：在 Nextcloud 管理设置的 Recognize 页面启用人脸识别并检查模型下载和后台任务状态。在 Memories 中选择 Recognize 作为人物来源。通过 `docker exec -u www-data nextcloud-app php occ list recognize` 查看当前版本提供的诊断和重扫命令。导入一组经授权的照片后，等待后台任务完成，先在 Memories 人物页核对聚类，再到相册「相簿 → 人物」检查。只有照片时间线正常时，才继续安装本地索引工具。
+
 **信任反向代理**：让 Nextcloud 识别 Caddy 转发的 HTTPS 协议头：
 
 ```bash
-docker exec -u www-data nextcloud-app php occ config:system:set trusted_proxies 0 --value "172.16.0.0/12"
+PROXY_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' nextcloud-https)
+docker exec -u www-data nextcloud-app php occ config:system:set trusted_proxies 0 --value "$PROXY_IP"
 ```
 
-- 不要全局设置 `overwriteprotocol=https`，否则会破坏 `http://<LAN_IP>:8080` 的普通访问。
+- 不要全局设置 `overwriteprotocol=https`，以保留本机回环 HTTP 访问。
 - 验证：从 `https://<LAN_IP>:8443` 登录时，跳转地址应以 `https://<LAN_IP>:8443` 开头。
-- 手机 Memories App 如果提示证书不受信任，可在 App 设置中勾选「Disable certificate verification」，或把 Caddy 根证书安装到手机信任列表。
+- 容器重建后如果 Caddy 地址变更，请更新受信任代理。可用 `docker cp nextcloud-https:/data/caddy/pki/authorities/local/root.crt ./caddy-root.crt` 导出根证书。仅将自己验证过的根证书安装到受信任的家庭设备上，不要分发私钥。
 
 ### 1.7 手机端配置
 
-- **Nextcloud App**（自动备份上传）：服务器地址填 `http://<LAN_IP>:8080`，自动上传目录设为 `/Photos/<手机型号>`。
-- **Memories App**（看照片）：服务器地址填 `https://<LAN_IP>:8443`，按提示跳过自签证书校验。
-- 手机需与电脑在同一局域网；电脑保持开机且不休眠。
+- 手机端 Nextcloud 和 Memories 均使用 `https://<LAN_IP>:8443`。先确认系统信任证书，再设置 Nextcloud 自动上传到 `/Photos/<设备代号>`。本机的 8080 端口仅供服务间通信。
+- 手机与电脑在同一局域网，电脑保持开机且不休眠。上传一张测试图片，确认 Memories 时间线可见。
 
 ### 1.8 数据备份建议
 
@@ -243,136 +245,14 @@ docker exec -u www-data nextcloud-app php occ config:system:set trusted_proxies 
 
 ---
 
-## 2. 本地 AI 模型下载与打标（可选）
+## 2. 智能搜索与家庭打标（可选）
 
-> 本节为可选增强。目标是**全程离线**：使用 InsightFace 做家庭成员人脸比对与关系标签，使用 Ollama + Qwen3-VL 4B 做画面分类、敏感文档/截图/废片清理以及地点线索提取。原始照片全程只读，不会被修改或删除。
+[逐步安装和验收指南](../ai-tools/README.md)提供模型下载、配置、试跑、增量更新和排错。首次部署建议按以下顺序启用。
 
-### 2.1 硬件与空间
-
-- 推荐 Apple Silicon Mac（CoreML 加速）或带 GPU 的 Linux；
-- 模型与 Python 虚拟环境合计约 4～5 GB（不含系统 Python 自身）；
-- 建议放在移动 SSD，例如 `<MODEL_DISK>/ai-models/`、`<MODEL_DISK>/ai-tagger/`。
-
-目录约定示例：
-
-```text
-<MODEL_DISK>/
-├── ai-models/
-│   ├── ollama/                 # 视觉模型
-│   ├── insightface/
-│   │   └── models/buffalo_l/   # 人脸检测/特征模型
-│   └── face-venv/              # Python 3.12 虚拟环境
-└── ai-tagger/
-    ├── album_v2.db             # 断点/结果 SQLite（可重建）
-    ├── calibration/ref_bank.json
-    └── logs/
-```
-
-### 2.2 下载视觉模型（Ollama + Qwen3-VL 4B）
-
-1. 安装 [Ollama](https://ollama.com/)。
-2. 让模型存放目录指向数据盘并启动服务：
-
-```bash
-export OLLAMA_MODELS="<MODEL_DISK>/ai-models/ollama"
-ollama serve
-# 另开终端拉取模型
-ollama pull qwen3-vl:4b
-ollama list   # 应看到 qwen3-vl:4b，本地默认 API：http://127.0.0.1:11434
-```
-
-重新下载 / 修复模型：
-
-```bash
-ollama rm qwen3-vl:4b
-ollama pull qwen3-vl:4b
-```
-
-### 2.3 安装人脸模型环境（InsightFace buffalo_l）
-
-要求 Python 3.12：
-
-```bash
-python3.12 -m venv "<MODEL_DISK>/ai-models/face-venv"
-"<MODEL_DISK>/ai-models/face-venv/bin/pip" install --upgrade pip
-"<MODEL_DISK>/ai-models/face-venv/bin/pip" install \
-  insightface onnxruntime opencv-python-headless pillow pillow-heif numpy
-```
-
-首次初始化时 InsightFace 会自动下载 `buffalo_l` 到 `INSIGHTFACE_ROOT/models/buffalo_l/`，也可以手动预下载后放入该目录。目录内应包含：
-
-```text
-det_10g.onnx
-w600k_r50.onnx
-1k3d68.onnx
-2d106det.onnx
-genderage.onnx
-```
-
-验证模型可加载（首次会自动下载，之后完全离线）：
-
-```bash
-"<MODEL_DISK>/ai-models/face-venv/bin/python" - <<'PY'
-from insightface.app import FaceAnalysis
-app = FaceAnalysis(
-    name="buffalo_l",
-    root="<MODEL_DISK>/ai-models/insightface",
-    providers=["CoreMLExecutionProvider", "CPUExecutionProvider"],  # 非 Mac 可改为 CPUExecutionProvider
-)
-app.prepare(ctx_id=0, det_size=(640, 640))
-print("insightface ok")
-PY
-```
-
-重新下载模型：删除 `<MODEL_DISK>/ai-models/insightface/models/buffalo_l/` 后再次执行上面的初始化代码即可。
-
-### 2.4 生成打标数据的流程
-
-下面描述该类打标系统的标准流程（本仓库不包含个人打标脚本，可按此实现或使用你自己的私有脚本）：
-
-1. **等人脸聚类完成**：在 Nextcloud 中启用 Recognize 并等待 Memories/Recognize 完成人脸检测与聚类；数据库表 `oc_recognize_face_detections`、`oc_recognize_face_clusters` 保存检测结果与簇。
-2. **构建家庭成员参考库**：
-   - 从每个家庭成员的聚类中挑选 12～18 张清晰、年代分布均匀的单人/正脸照片；
-   - 用 `buffalo_l` 提取人脸 embedding，自动剔除离群样本并保存为 `ref_bank.json`；
-   - 设置合理的匹配阈值（示例：0.40～0.42），并设置出生日期下限避免用成年后的脸去匹配童年照。
-   - 注意：如果重建过人脸聚类，`cluster_id` 可能变化，需要重新校准入库；备份 `ref_bank.json` 与 `album_v2.db` 可减少重跑。
-3. **全量/增量人脸比对并写回标签**：
-   - 遍历 `Photos` 下照片，检测人脸并比对参考库；
-   - 生成单人标签与关系标签（如「夫妻合影」「亲子」「全家福」「祖孙」等，按你们实际关系自定义）；
-   - 写入 Nextcloud 系统标签表 `oc_systemtag` 与 `oc_systemtag_object_mapping`（幂等 `INSERT IGNORE`，不修改照片文件）；
-   - 使用 SQLite 记录已处理 `fileid`，支持中断续跑与 `--write-nextcloud` 批量写回。
-4. **规则与地点打标**：
-   - 按原文件夹归类为主题标签；
-   - 按时间线阶段打标签；
-   - 自定义家庭常驻地点（地理围栏）与离线景点 POI 匹配（建议个人住址围栏只保存在本地，不要公开）；
-   - 未命中的出游批次可导出 CSV/HTML 人工补充后再写回。
-5. **视觉模型分类/清理**：
-   - 用 Qwen3-VL 4B 对照片做画面分类：正常照片、重要证件、病历/发票、截图/杂图、模糊废片；
-   - 仅高置信度结果写回标签，便于后续在相册里筛选整理；
-   - 使用 Ollama 的 JSON Schema 输出，单张耗时约数秒，可后台挂机、断点续跑；
-   - 建议先小批量试跑（`--limit 100`），确认效果再全量。
-
-5. **本地 OCR 文字索引（macOS 仅，离线 Apple Vision，增量）**：
-   - 系统要求 macOS，使用 Apple Vision 框架完全离线提取照片文字。
-   - 默认**跳过含人脸的照片**（通过 Nextcloud Recognize `oc_recognize_face_detections` 表过滤），只对无人脸照片进行 OCR。
-   - 命令示例：
-     ```bash
-     # 增量索引（只处理新增照片，跳过已索引与含人脸照片）
-     python3 /Users/changzhenan/.t3/projects/project/ai-tagger/ocr_index.py
-     
-     # 小批量试跑（前 N 张）
-     python3 /Users/changzhenan/.t3/projects/project/ai-tagger/ocr_index.py --limit 100
-     
-     # 全量重扫（强制重新 OCR 全部照片）
-     python3 /Users/changzhenan/.t3/projects/project/ai-tagger/ocr_index.py --force
-     ```
-   - 索引库默认写入 `family-photos/data/ocr_index.db`（已加入 `.gitignore`），相册前端即可通过 `/api/ocr/search` 查询。
-   - 原始照片只读，从不修改或删除。
-   - 文字搜索结果会在相册库头部的「搜索照片中的文字」入口使用，支持关键词 AND 匹配，片段高亮展示并可打开原图。
-
-数据库读取说明：脚本通过 `docker exec nextcloud-app env` 读取 `MYSQL_PASSWORD`，再 `docker exec nextcloud-db mariadb ...` 执行 SQL，因此不需要在脚本中硬编码数据库密码。
-
-> 隐私提示：标签体系、阈值与分类标准可按自己的家庭情况调整；请不要把真实姓名、住址、参考人脸数据上传到公开仓库或云端。
+1. 准备 Python 3.12 和 Nextcloud 应用密码。用 `duplicates --limit 20` 验证读取、索引和查重。
+2. 安装 SigLIP 2，运行 `semantic`，试搜「青山」「日落」「圣诞」。macOS 可再运行 `ocr` 检索照片文字。
+3. 根据需要选择 `rules`（日期、文件夹、GPS）、`faces`（成员及关系）和 `classify`（Qwen3-VL 分类）。先复核本地候选，只有 `--apply` 会向 Nextcloud 新增标签。
+4. 在自己的调度器中定期运行增量脚本。仅安装模型或运行 Nextcloud cron 不会生成这些索引。
 
 ---
 
@@ -380,11 +260,13 @@ PY
 
 ### 3.1 构建与配置
 
+推荐 Node.js 24 LTS 和 npm。SQLite 索引功能在 Node 22 系列需要 22.13 或更高版本。复制本仓库「Code」菜单中的克隆地址。
+
 ```bash
-git clone <你的仓库地址> family-photos-app
+git clone "<仓库克隆地址>" family-photos-app
 cd family-photos-app/family-photos
-npm install
-cp .env.example .env.local
+npm ci
+cp -n .env.example .env.local
 # 编辑 .env.local：
 #   NC_URL=http://127.0.0.1:8080
 #   可选：NC_USERNAME / NC_PASSWORD 用于家人免登录浏览
@@ -393,10 +275,10 @@ npm run build
 
 ### 3.2 启动服务
 
-建议使用系统进程守护（macOS LaunchAgent / systemd / PM2），只监听本机回环地址，再交给反向代理或 Tailscale 提供 HTTPS：
+如果使用内部 CA，启动前将 NODE_EXTRA_CA_CERTS 指向可信 CA 的 PEM 文件。建议使用系统进程守护（macOS LaunchAgent / systemd / PM2），只监听本机回环地址，再交给反向代理或 Tailscale 提供 HTTPS：
 
 ```bash
-cd family-photos-app/family-photos
+# 在上一步的 family-photos 目录执行
 HTTPS=0 HOST=127.0.0.1 PORT=4180 node server/index.mjs
 ```
 
@@ -404,7 +286,7 @@ HTTPS=0 HOST=127.0.0.1 PORT=4180 node server/index.mjs
 
 ```bash
 curl http://127.0.0.1:4180/api/health
-# {"ok":true,"mode":"read-only-preview"}
+# {"ok":true,"mode":"family-photos"}
 curl -I http://127.0.0.1:4180/
 ```
 
@@ -419,12 +301,12 @@ curl -I http://127.0.0.1:4180/
    - **Android**：Chrome / Edge 打开地址 → 菜单 → 安装应用 / 添加到主屏幕。
 4. 本仓库已内置 `/manifest.webmanifest` 与 `/sw.js`，服务端对 `sw.js` 禁用缓存、对指纹静态资源长缓存。
 
-更新版本时：
+从仓库根目录更新版本。
 
 ```bash
-git pull
+git pull --ff-only
 cd family-photos
-npm install && npm run build
+npm ci && npm run build
 # 重启你的守护进程（如 systemctl restart / pm2 restart / launchctl kickstart）
 ```
 

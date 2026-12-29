@@ -1,0 +1,127 @@
+/* ---------------- Semantic Visual Search ---------------- */
+
+.semantic-section {
+  margin-bottom: 24px;
+}
+
+.semantic-section__meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 22px;
+  margin: 0 2px 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.semantic-section__icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.semantic-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(144px, 1fr));
+  gap: 8px;
+  transition: opacity var(--dur-fast) ease;
+}
+
+.semantic-grid.is-loading {
+  opacity: 0.55;
+}
+
+.semantic-tile {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--surface-3);
+  border: 0.5px solid var(--line);
+  padding: 0;
+  cursor: pointer;
+  transition:
+    transform var(--dur) var(--ease-spring),
+    box-shadow var(--dur) var(--ease-out);
+}
+
+.semantic-tile:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-hover);
+}
+
+.semantic-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 280ms var(--ease-spring);
+}
+
+.semantic-tile:hover img {
+  transform: scale(1.03);
+}
+
+.semantic-tile__overlay {
+  position: absolute;
+  inset: auto 0 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 18px 8px 6px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.58), rgba(0, 0, 0, 0));
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.2;
+  pointer-events: none;
+}
+
+.semantic-tile__date {
+  opacity: 0.92;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.semantic-tile--skeleton {
+  pointer-events: none;
+}
+
+.semantic-section__more {
+  margin-top: 12px;
+  display: flex;
+  justify-content: center;
+}
+
+.semantic-section__more-btn {
+  padding: 7px 16px;
+  border-radius: 999px;
+  border: 0.5px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) ease;
+}
+
+.semantic-section__more-btn:hover {
+  background: var(--fill-tertiary);
+}
+
+@media (max-width: 640px) {
+  .semantic-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+  }
+
+  .semantic-tile {
+    border-radius: 6px;
+  }
+
+  .semantic-tile__overlay {
+    padding: 14px 6px 4px;
+    font-size: 10px;
+  }
+}
