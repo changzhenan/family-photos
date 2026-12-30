@@ -57,7 +57,7 @@ import {
   formatBytes,
   formatExposure,
   formatFocalLength,
-  formatFullDateTime,
+  formatPhotoDateTime,
 } from "../lib/format";
 import { wgs84ToGcj02 } from "../lib/geo";
 import { isLocationTag } from "../lib/tagGroups";
@@ -563,6 +563,7 @@ export function Lightbox({
   }, [slideshowPlaying, visible, photo?.isvideo, index, photos.length, onChangeIndex]);
 
   if (!photo) return null;
+  const photoTime = formatPhotoDateTime(info?.fileid === photo.fileid ? info.datetaken : undefined, photo.epoch);
 
   const handleToggleFavorite = async () => {
     if (!photo || favBusy) return;
@@ -677,7 +678,7 @@ export function Lightbox({
 
         <div className="lightbox__mobile-title">
           <div className="lightbox__date tnum">
-            {formatFullDateTime(info?.datetaken ?? photo.epoch)}
+            {photoTime}
           </div>
           <div className="lightbox__sub tnum">
             {index + 1} / {photos.length}
@@ -721,7 +722,7 @@ export function Lightbox({
       <div className="lightbox__bar">
         <div className="lightbox__title-group">
           <div className="lightbox__date tnum">
-            {formatFullDateTime(info?.datetaken ?? photo.epoch)}
+            {photoTime}
           </div>
           <div className="lightbox__sub">
             {info?.address_short ? `${info.address_short} · ` : ""}
@@ -1232,7 +1233,7 @@ export function Lightbox({
                   <div className="exif-row">
                     <span className="exif-row__k">拍摄时间</span>
                     <span className="exif-row__v tnum">
-                      {formatFullDateTime(info?.datetaken ?? photo.epoch)}
+                      {photoTime}
                     </span>
                   </div>
                   <div className="exif-row">

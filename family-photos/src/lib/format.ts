@@ -58,15 +58,23 @@ export function formatDayHeading(dayid: number): { title: string; subtitle: stri
   };
 }
 
-export function formatFullDateTime(epochSec?: number): string {
+export function formatPhotoDateTime(dateTaken: number | undefined, epoch: number): string {
+  return dateTaken && Number.isFinite(dateTaken)
+    ? formatFullDateTime(dateTaken, "memories")
+    : formatFullDateTime(epoch);
+}
+
+export function formatFullDateTime(epochSec?: number, source: "epoch" | "memories" = "epoch"): string {
   if (!epochSec || !Number.isFinite(epochSec)) return "未知时间";
   const d = new Date(epochSec * 1000);
-  const y = d.getFullYear();
-  const m = d.getMonth() + 1;
-  const day = d.getDate();
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  return `${y}年${m}月${day}日 ${WEEKDAYS[d.getDay()]} ${hh}:${mm}`;
+  const useUtc = source === "memories";
+  const year = useUtc ? d.getUTCFullYear() : d.getFullYear();
+  const month = (useUtc ? d.getUTCMonth() : d.getMonth()) + 1;
+  const day = useUtc ? d.getUTCDate() : d.getDate();
+  const weekday = useUtc ? d.getUTCDay() : d.getDay();
+  const hh = String(useUtc ? d.getUTCHours() : d.getHours()).padStart(2, "0");
+  const mm = String(useUtc ? d.getUTCMinutes() : d.getMinutes()).padStart(2, "0");
+  return `${year}年${month}月${day}日 ${WEEKDAYS[weekday]} ${hh}:${mm}`;
 }
 
 export function formatDuration(seconds?: number): string {
